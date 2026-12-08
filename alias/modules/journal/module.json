@@ -1,0 +1,36 @@
+{
+  "id": "journal",
+  "name": "Journal",
+  "version": "1.0.0",
+  "kind": "capability",
+  "description": "Lets ALIAS read its own run history (chat replies, project steps, tool calls, errors) so /retro can find what went wrong and suggest fixes. Read-only; nothing leaves this PC.",
+  "default_enabled": true,
+  "effects": ["read-journal"],
+  "requires": [],
+  "operations": [
+    {
+      "name": "recent_jobs",
+      "risk": "read",
+      "description": "List ALIAS's own recent runs (newest first) with status, tool-call and error counts and problem flags. Use for reviews of how ALIAS has been doing (/retro), not for the user's notes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "only_problems": {"type": "boolean", "description": "Only runs that failed, retried, had tool errors or other warnings."},
+          "query": {"type": "string", "description": "Optional words to match in the request or project name."},
+          "limit": {"type": "integer", "description": "How many runs (default 20, at most 50)."}
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "read_job",
+      "risk": "read",
+      "description": "Read one run from recent_jobs step by step: the request, each tool call and result, warnings, and the final reply.",
+      "parameters": {
+        "type": "object",
+        "properties": {"job_id": {"type": "string", "description": "A job id from recent_jobs, e.g. 'j_ab12...'."}},
+        "required": ["job_id"]
+      }
+    }
+  ]
+}

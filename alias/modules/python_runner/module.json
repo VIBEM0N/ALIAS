@@ -1,0 +1,31 @@
+{
+  "id": "python_runner",
+  "name": "Python Runner",
+  "version": "1.0.0",
+  "kind": "capability",
+  "description": "Run Python scripts from this chat's workspace with a time limit, and return their output. Files the script creates become verified downloads.",
+  "default_enabled": false,
+  "effects": ["execute-code", "write-workspace"],
+  "requires": [],
+  "warning": "Runs AI-written Python with your Windows user permissions, starting in the chat's workspace folder. This is NOT a sandbox: the code could read or change other files. Turn on only if you accept that.",
+  "settings": {
+    "max_timeout_s": {"type": "integer", "default": 120, "label": "Longest allowed run (seconds)"}
+  },
+  "operations": [
+    {
+      "name": "run_python",
+      "risk": "exec",
+      "description": "Run a Python script that exists in the workspace (write it first with write_file), or run a short code snippet. Returns exit code, stdout and stderr. Do not use for GUI windows (they block until the timeout).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "Workspace script to run, e.g. 'main.py'."},
+          "code": {"type": "string", "description": "Alternatively, a short snippet to run."},
+          "args": {"type": "array", "items": {"type": "string"}, "description": "Command-line arguments."},
+          "stdin": {"type": "string", "description": "Text to feed on standard input."},
+          "timeout_s": {"type": "integer", "description": "Default 60."}
+        }
+      }
+    }
+  ]
+}

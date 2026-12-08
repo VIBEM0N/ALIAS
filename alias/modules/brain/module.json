@@ -1,0 +1,49 @@
+{
+  "id": "brain",
+  "name": "Second Brain",
+  "version": "1.0.0",
+  "kind": "capability",
+  "description": "Long-term memory: remember facts and notes, recall them by search, and read notes from your vault (Markdown, git-versioned, Obsidian-compatible).",
+  "default_enabled": true,
+  "effects": ["read-vault", "write-vault"],
+  "requires": [],
+  "operations": [
+    {
+      "name": "remember",
+      "risk": "write",
+      "description": "Save something to long-term memory as a Markdown note. Use when the user asks you to remember, or states a lasting fact or preference. Same title + folder appends to the existing note.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {"type": "string", "description": "What to remember, written clearly enough to be useful later."},
+          "title": {"type": "string", "description": "Short note title."},
+          "folder": {"type": "string", "description": "PARA folder: '00_Inbox' (default), '01_Projects/<name>', '02_Areas/<area>', '03_Resources/<topic>'."}
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "recall",
+      "risk": "read",
+      "description": "Search long-term memory (notes and past conversations). Returns matching note paths with snippets.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "Keywords to search for."},
+          "limit": {"type": "integer", "description": "Default 6."}
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "read_note",
+      "risk": "read",
+      "description": "Read a full note from the vault by its path (as returned by recall).",
+      "parameters": {
+        "type": "object",
+        "properties": {"path": {"type": "string"}},
+        "required": ["path"]
+      }
+    }
+  ]
+}

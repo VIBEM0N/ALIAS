@@ -1,0 +1,63 @@
+{
+  "id": "files",
+  "name": "Files",
+  "version": "1.0.0",
+  "kind": "capability",
+  "description": "Create, read, edit and list files in this chat's workspace. Every written file is hashed, verified for its type and shown as a download.",
+  "default_enabled": true,
+  "effects": ["read-workspace", "write-workspace"],
+  "requires": [],
+  "operations": [
+    {
+      "name": "write_file",
+      "risk": "write",
+      "description": "Create or overwrite a text file in the workspace (code, Markdown, HTML, JSON, CSV...). Returns the verification result.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "Relative path, e.g. 'app.py' or 'docs/plan.md'."},
+          "content": {"type": "string", "description": "Complete file content."}
+        },
+        "required": ["path", "content"]
+      }
+    },
+    {
+      "name": "edit_file",
+      "risk": "write",
+      "description": "Replace one exact occurrence of old_text with new_text in an existing workspace file. Use for small changes instead of rewriting the whole file.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "old_text": {"type": "string", "description": "Exact text to find; must occur exactly once."},
+          "new_text": {"type": "string"}
+        },
+        "required": ["path", "old_text", "new_text"]
+      }
+    },
+    {
+      "name": "read_file",
+      "risk": "read",
+      "description": "Read a text file from the workspace, one page at a time for long files.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "offset": {"type": "integer", "description": "Character to start from (default 0); use the offset the previous page suggests."}
+        },
+        "required": ["path"]
+      }
+    },
+    {
+      "name": "list_files",
+      "risk": "read",
+      "description": "List files in the workspace (or a subfolder) with sizes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "Subfolder; default is the workspace root."}
+        }
+      }
+    }
+  ]
+}

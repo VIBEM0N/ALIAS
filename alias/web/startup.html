@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ALIAS</title>
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e;
+          --accent: #3fb6ff; --ok: #7ee787; --warn: #f0b429; --fail: #ff6b6b; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font: 15px/1.5 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 9vh 28px 28px; }
+  .mark { font-size: 40px; font-weight: 700; letter-spacing: 0.35em; color: var(--accent); }
+  .sub { color: var(--muted); margin: 2px 0 28px; }
+  #status { margin-bottom: 14px; min-height: 1.5em; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { display: flex; gap: 12px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+       background: var(--panel); margin-bottom: 8px; }
+  .icon { width: 1.2em; flex: none; text-align: center; font-weight: 700; }
+  .ok .icon { color: var(--ok); } .warn .icon { color: var(--warn); } .fail .icon { color: var(--fail); }
+  .running .icon { color: var(--accent); animation: pulse 1s infinite alternate; }
+  @keyframes pulse { from { opacity: .35 } to { opacity: 1 } }
+  .label { font-weight: 600; }
+  .detail { color: var(--muted); font-size: 0.92em; }
+  .fix { margin-top: 4px; font-size: 0.92em; }
+  .fail { border-color: var(--fail); } .warn { border-color: #5c4a1a; }
+  #actions { display: none; gap: 10px; margin-top: 18px; }
+  button { font: inherit; padding: 7px 16px; border-radius: 6px; border: 1px solid var(--border);
+           background: var(--panel); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #04121c; font-weight: 600; }
+  .foot { color: var(--muted); font-size: 0.85em; margin-top: 26px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="mark">ALIAS</div>
+  <div class="sub">local AI workstation · <span id="version"></span></div>
+  <div id="status">Starting...</div>
+  <ul id="checks"></ul>
+  <div id="actions">
+    <button class="primary" onclick="window.pywebview.api.retry()">Retry</button>
+    <button onclick="window.pywebview.api.proceed()">Continue anyway</button>
+  </div>
+  <div class="foot" id="foot"></div>
+</div>
+<script>
+  const ICON = { ok: "✓", warn: "!", fail: "✗", running: "•", pending: "·" };
+  function esc(s) { return String(s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+  window.aliasStartup = {
+    version(v) { document.getElementById("version").textContent = v; },
+    status(text) { document.getElementById("status").textContent = text; },
+    foot(text) { document.getElementById("foot").textContent = text; },
+    checks(list) {
+      document.getElementById("checks").innerHTML = list.map(c =>
+        `<li class="${esc(c.status)}"><span class="icon">${ICON[c.status] || "·"}</span><div>` +
+        `<div class="label">${esc(c.label)}</div><div class="detail">${esc(c.detail)}</div>` +
+        (c.fix && c.status !== "ok" ? `<div class="fix">${esc(c.fix)}</div>` : "") + `</div></li>`).join("");
+    },
+    problem(show) { document.getElementById("actions").style.display = show ? "flex" : "none"; },
+  };
+</script>
+</body>
+</html>

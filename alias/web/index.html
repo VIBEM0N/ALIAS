@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ALIAS</title>
+  <link rel="icon" href="/static/alias.png">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">
+      <div class="brand-mark">ALIAS</div>
+      <div class="brand-sub">local AI workstation</div>
+    </div>
+    <nav class="main-nav">
+      <button class="nav-item active" data-view="chat">Chat</button>
+      <button class="nav-item" data-view="projects">Projects</button>
+      <button class="nav-item" data-view="rea">Reverse engineering</button>
+      <button class="nav-item" data-view="library">Library</button>
+      <button class="nav-item" data-view="files">Files</button>
+      <button class="nav-item" data-view="map">Map</button>
+      <button class="nav-item" data-view="modules">Modules</button>
+      <button class="nav-item" data-view="models">Models</button>
+      <button class="nav-item" data-view="logs">Logs</button>
+    </nav>
+    <button id="new-chat" class="btn btn-primary wide">+ New chat</button>
+    <div class="side-label" id="conv-label">Conversations</div>
+    <nav id="conversation-list"></nav>
+    <button id="archived-toggle" class="link-btn" title="Chats you archived: hidden from the list, nothing deleted">Archived chats</button>
+    <div class="side-foot" id="version"></div>
+    <div id="sidebar-grip" title="Drag to resize the sidebar. Double-click to reset."></div>
+  </aside>
+
+  <main id="main">
+    <!-- ================= Chat ================= -->
+    <section id="view-chat" class="view active">
+      <header class="topbar">
+        <div id="conv-title">New chat</div>
+        <div class="topbar-right">
+          <span id="ctx-meter" class="ctx-meter hidden">
+            <span class="ctx-track"><span id="ctx-fill" class="ctx-fill"></span></span>
+            <span id="ctx-text" class="ctx-text"></span>
+            <button id="ctx-compact" class="btn small" title="Summarize older turns now to free context">Compact</button>
+            <button id="ctx-handoff" class="btn small" title="Write a brief and continue in a fresh chat">Hand off</button>
+          </span>
+          <span id="model-status" class="status-dot" title="Model server status"></span>
+          <select id="model-select" title="Model"></select>
+          <button id="open-settings" class="icon-btn" title="Settings" aria-label="Settings">&#9881;</button>
+        </div>
+      </header>
+      <section id="messages" aria-live="polite"></section>
+      <footer id="composer">
+        <div id="slash-menu" class="slash-menu hidden" role="listbox"></div>
+        <div class="composer-inner">
+          <div id="composer-box" class="composer-box">
+            <div id="attach-chips" class="attach-chips hidden"></div>
+            <textarea id="input" rows="1" placeholder="Message ALIAS...  (Enter to send, Shift+Enter for a new line)"></textarea>
+            <div class="composer-bar">
+              <button id="attach-btn" class="tool-btn plus" title="Attach files or a folder (or drop files here, or paste an image)" aria-label="Attach">+</button>
+              <button id="mic-btn" class="tool-btn mic" title="Dictate: speak, and the words appear here" aria-label="Dictate">
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V22h2v-3.08A7 7 0 0 0 19 12h-2z"/></svg>
+              </button>
+              <span id="mic-status" class="mic-status hidden"></span>
+              <span class="bar-spacer"></span>
+              <button id="reasoning-btn" class="tool-btn reasoning" title="How much the model thinks before answering">Thinking: Auto</button>
+              <button id="clear" class="tool-btn" title="Start a fresh chat. Saved chats stay in the sidebar.">Clear</button>
+              <button id="send" class="btn btn-primary">Send</button>
+            </div>
+          </div>
+          <input id="file-input" type="file" multiple hidden>
+          <input id="folder-input" type="file" webkitdirectory multiple hidden>
+        </div>
+      </footer>
+    </section>
+
+    <!-- ================= Projects ================= -->
+    <section id="view-projects" class="view">
+      <header class="topbar">
+        <div>Projects <span class="muted">- planned work that runs in the background</span></div>
+        <div class="topbar-right">
+          <span id="worker-status" class="muted"></span>
+          <button id="proj-archived" class="btn" title="Projects you archived">Archived</button>
+          <button id="proj-new" class="btn btn-primary">+ Project</button>
+        </div>
+      </header>
+      <div class="split">
+        <div id="proj-list" class="pane-list"></div>
+        <div id="proj-detail" class="pane-detail"><div class="muted pad">Select a project, or create one with + Project.</div></div>
+      </div>
+    </section>
+
+    <!-- ================= Reverse engineering (REA lane) ================= -->
+    <section id="view-rea" class="view">
+      <header class="topbar">
+        <div>Reverse engineering <span class="muted">- look inside programs you own, with evidence</span></div>
+        <div class="topbar-right">
+          <span id="rea-lane" class="muted"></span>
+          <button id="rea-refresh" class="btn" title="Check REA and its engines again">Re-check</button>
+          <button id="rea-add" class="btn btn-primary">+ Target</button>
+        </div>
+      </header>
+      <div id="rea-page" class="page-scroll"></div>
+    </section>
+
+    <!-- ================= Library ================= -->
+    <section id="view-library" class="view">
+      <header class="topbar">
+        <div>Library <span class="muted">- your second brain</span></div>
+        <div class="topbar-right">
+          <input id="lib-search" type="text" placeholder="Search notes and past conversations...">
+          <button id="lib-new" class="btn">+ Note</button>
+          <button id="lib-reindex" class="btn" title="Re-read the vault folder (after editing in Obsidian)">Re-index</button>
+        </div>
+      </header>
+      <div class="split">
+        <div id="lib-list" class="pane-list"></div>
+        <div id="lib-note" class="pane-detail"><div class="muted pad">Select a note.</div></div>
+      </div>
+    </section>
+
+    <!-- ================= Files ================= -->
+    <section id="view-files" class="view">
+      <header class="topbar">
+        <div>Files <span class="muted">- everything ALIAS has made</span></div>
+        <div class="topbar-right">
+          <input id="files-search" type="text" placeholder="Filter by file, chat or project...">
+          <select id="files-kind">
+            <option value="">All types</option>
+            <option value="python">Python</option><option value="image">Images</option>
+            <option value="markdown">Markdown</option><option value="text">Text</option>
+            <option value="json">JSON</option><option value="html">HTML</option>
+            <option value="pdf">PDF</option><option value="audio">Audio</option>
+            <option value="video">Video</option><option value="executable">Programs</option>
+          </select>
+        </div>
+      </header>
+      <div id="files-grid" class="page-scroll files-grid"></div>
+    </section>
+
+    <!-- ================= Map ================= -->
+    <section id="view-map" class="view">
+      <header class="topbar">
+        <div>Map <span class="muted">- what ALIAS recorded, and how it connects</span></div>
+        <div class="topbar-right">
+          <input id="map-search" type="text" placeholder="Focus a note, chat or file...">
+          <select id="map-depth" title="How far from the focus to show">
+            <option value="1">1 hop</option><option value="2">2 hops</option>
+          </select>
+          <button id="map-overview" class="btn">Overview</button>
+        </div>
+      </header>
+      <div class="map-wrap">
+        <canvas id="map-canvas"></canvas>
+        <div id="map-legend" class="map-legend"></div>
+        <div id="map-empty" class="map-empty muted hidden"></div>
+        <aside id="map-info" class="map-info hidden"></aside>
+      </div>
+    </section>
+
+    <!-- ================= Modules ================= -->
+    <section id="view-modules" class="view">
+      <header class="topbar">
+        <div>Modules <span class="muted">- what ALIAS can do</span></div>
+      </header>
+      <div id="modules-list" class="page-scroll"></div>
+    </section>
+
+    <!-- ================= Models ================= -->
+    <section id="view-models" class="view">
+      <header class="topbar">
+        <div>Models <span class="muted">- hardware, which model does what, and how it is loaded</span></div>
+        <div class="topbar-right">
+          <button id="models-refresh" class="btn">Refresh</button>
+        </div>
+      </header>
+      <div id="models-page" class="page-scroll"></div>
+    </section>
+
+    <!-- ================= Logs ================= -->
+    <section id="view-logs" class="view">
+      <header class="topbar">
+        <div>Logs <span class="muted">- what ALIAS and its worker are doing</span></div>
+        <div class="topbar-right">
+          <label class="check small"><input id="logs-follow" type="checkbox" checked> Follow</label>
+          <button id="logs-refresh" class="btn">Refresh</button>
+          <button id="logs-open" class="btn" title="Open the logs folder in Explorer">Open logs folder</button>
+        </div>
+      </header>
+      <div class="split">
+        <div id="logs-list" class="pane-list"></div>
+        <div class="pane-detail"><div id="logs-text" class="logs-text"></div></div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="close-dialog">
+    <h2>ALIAS is still working</h2>
+    <p>A project is running. If ALIAS stops now, the current step is started again next time.</p>
+    <div class="dialog-actions">
+      <button id="close-cancel" class="btn">Cancel</button>
+      <button id="close-quit" class="btn">Stop and quit</button>
+      <button id="close-keep" class="btn btn-primary">Keep working in the tray</button>
+    </div>
+  </dialog>
+
+  <dialog id="settings">
+    <form method="dialog" id="settings-form">
+      <h2>Settings</h2>
+      <fieldset>
+        <legend>Model server</legend>
+        <label>LM Studio URL <input name="lm_url" type="text"></label>
+        <label>Temperature <input name="temperature" type="number" step="0.05" min="0" max="2"></label>
+        <label>Max response tokens <input name="max_tokens" type="number" min="64" max="65536" step="64"></label>
+        <label>Max tool rounds per reply <input name="agent_max_steps" type="number" min="1" max="50"></label>
+        <label>Max tool rounds per project step <input name="step_max_rounds" type="number" min="1" max="100"></label>
+        <label>lms command <input name="lms_path" type="text" placeholder="found automatically; 'none' = don't use it"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Appearance</legend>
+        <label>Accent <input name="theme.accent" type="color"></label>
+        <label>Background <input name="theme.background" type="color"></label>
+        <label>Panels <input name="theme.panel" type="color"></label>
+        <label>Text <input name="theme.text" type="color"></label>
+        <label>Corner radius <input name="theme.corner_radius" type="range" min="0" max="16" step="1"><output></output></label>
+      </fieldset>
+      <fieldset>
+        <legend>Layout <span class="muted small-note">changes show as you drag</span></legend>
+        <label title="Zooms everything: buttons, menus, text, spacing. Also Ctrl + / Ctrl - / Ctrl 0.">UI scale
+          <input name="theme.ui_scale" type="range" min="0.6" max="2" step="0.05"><output></output></label>
+        <label title="Text only, on top of the UI scale">Text size
+          <input name="theme.text_scale" type="range" min="0.7" max="1.6" step="0.05"><output></output></label>
+        <label title="Padding inside messages, buttons, lists and the sidebar">Spacing
+          <input name="theme.density" type="range" min="0.5" max="1.6" step="0.05"><output></output></label>
+        <label title="Empty space left and right of the chat and pages">Side margins
+          <input name="theme.page_margin" type="range" min="0" max="320" step="2"><output></output></label>
+        <label title="Widest a message or page column gets">Content width
+          <input name="theme.content_width" type="range" min="600" max="2000" step="20"><output></output></label>
+        <label title="Also drag the sidebar's right edge">Sidebar width
+          <input name="theme.sidebar_width" type="range" min="170" max="520" step="2"><output></output></label>
+        <div class="layout-reset"><button type="button" id="layout-reset" class="btn small">Reset layout</button></div>
+      </fieldset>
+      <fieldset>
+        <legend>Voice <span class="muted small-note">Windows' own voices and speech recognizer, offline</span></legend>
+        <label>Read-aloud voice
+          <select name="voice.voice" id="voice-select"><option value="">Windows default</option></select></label>
+        <label>Reading speed <input name="voice.rate" type="range" min="-10" max="10" step="1"><output></output></label>
+        <label class="check"><input name="voice.auto_read" type="checkbox"> Read each new reply aloud</label>
+        <div class="layout-reset"><span id="voice-note" class="muted small-note"></span>
+          <button type="button" id="voice-test" class="btn small">Test voice</button></div>
+      </fieldset>
+      <fieldset>
+        <legend>Behavior</legend>
+        <label class="check"><input name="enter_to_send" type="checkbox"> Enter sends (Shift+Enter for a new line)</label>
+        <label>Open ALIAS in
+          <select name="launch_mode">
+            <option value="browser">Browser</option>
+            <option value="window">Desktop window</option>
+          </select>
+        </label>
+      </fieldset>
+      <div class="dialog-actions">
+        <span id="settings-error" class="error-text"></span>
+        <button value="cancel" class="btn">Cancel</button>
+        <button id="settings-save" value="save" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog">
+    <h2 id="confirm-title"></h2>
+    <div id="confirm-body" class="confirm-body"></div>
+    <div class="dialog-actions">
+      <button id="confirm-no" class="btn">Cancel</button>
+      <button id="confirm-alt" class="btn hidden"></button>
+      <button id="confirm-yes" class="btn btn-primary">OK</button>
+    </div>
+  </dialog>
+
+  <dialog id="viewer">
+    <div class="viewer-head"><strong id="viewer-title"></strong><button class="btn" id="viewer-close">Close</button></div>
+    <div id="viewer-body" class="viewer-body"></div>
+  </dialog>
+
+  <dialog id="proj-dialog">
+    <form method="dialog" id="proj-form">
+      <h2>New project</h2>
+      <p class="muted">ALIAS drafts a plan first. Nothing runs until you approve it.</p>
+      <label>Name <input name="name" type="text" maxlength="120" required></label>
+      <label>Goal: what should exist when it's done?
+        <textarea name="goal" rows="6" required placeholder="e.g. A Python command-line unit converter (length, weight, temperature) with tests and a README."></textarea>
+      </label>
+      <div class="dialog-actions">
+        <span id="proj-error" class="error-text"></span>
+        <button value="cancel" class="btn" formnovalidate>Cancel</button>
+        <button id="proj-create" value="create" class="btn btn-primary">Create and plan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="target-dialog">
+    <form method="dialog" id="target-form">
+      <h2>Add a target</h2>
+      <p class="muted">A program, file or folder ALIAS may look inside. REA reads it from disk and never runs it.</p>
+      <label>Path
+        <input name="path" type="text" placeholder="C:\Program Files\App\app.exe" autocomplete="off">
+      </label>
+      <div class="target-pick">
+        <button type="button" id="target-file" class="btn small app-only">Browse file...</button>
+        <button type="button" id="target-folder" class="btn small app-only">Browse folder...</button>
+        <button type="button" id="target-running" class="btn small">Pick a running program...</button>
+      </div>
+      <div id="target-procs" class="target-procs hidden"></div>
+      <label class="check auth"><input name="authorized" type="checkbox">
+        I own this program or am authorized to inspect it.</label>
+      <label>How (optional)
+        <input name="how" type="text" maxlength="300" placeholder="e.g. I wrote it / open-source, GPL / my employer's app, I'm on the team">
+      </label>
+      <div class="dialog-actions">
+        <span id="target-error" class="error-text"></span>
+        <button value="cancel" class="btn" formnovalidate>Cancel</button>
+        <button id="target-save" value="save" class="btn btn-primary">Add target</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="inv-dialog">
+    <form method="dialog" id="inv-form">
+      <h2>New investigation</h2>
+      <p class="muted" id="inv-target"></p>
+      <label>Question: what do you want to find out?
+        <textarea name="question" rows="4" placeholder="e.g. What does it check before starting Python, and what does it start?"></textarea>
+      </label>
+      <label>Method
+        <select name="workflow"><option value="">ALIAS decides</option></select>
+      </label>
+      <label>Name (optional) <input name="name" type="text" maxlength="120"></label>
+      <p class="muted small-note">ALIAS drafts a plan first; nothing runs until you approve it. The result is a report where every finding cites REA evidence.</p>
+      <div class="dialog-actions">
+        <span id="inv-error" class="error-text"></span>
+        <button value="cancel" class="btn" formnovalidate>Cancel</button>
+        <button id="inv-create" value="create" class="btn btn-primary">Create and plan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/markdown.js"></script>
+  <script src="/static/map.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

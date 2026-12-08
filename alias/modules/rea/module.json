@@ -1,0 +1,70 @@
+{
+  "id": "rea",
+  "name": "Reverse engineering (REA)",
+  "version": "1.0.0",
+  "kind": "capability",
+  "description": "Static analysis of programs you own or are authorized to inspect, with REA 7.0.0: inventories, .NET and native code (Ghidra), Android APKs (JADX), JavaScript/Electron apps. Every result is saved as Evidence in the workspace.",
+  "default_enabled": true,
+  "effects": ["execute-program", "read-authorized-targets", "write-workspace"],
+  "requires": ["node", "rea-agents@7.0.0"],
+  "warning": "REA reads the target files you authorized on the Reverse engineering page. ALIAS allows only static commands: nothing is launched, attached to or debugged.",
+  "settings": {},
+  "operations": [
+    {
+      "name": "rea_find_tools",
+      "risk": "read",
+      "description": "Search REA's command list for the analysis you need (e.g. 'imports', 'decompile function', 'strings', 'managed members', 'android manifest'). Returns matching commands with their exact positional arguments and options. Call this before rea_run when you are not sure which command fits.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "What you want to find out, in a few words."},
+          "limit": {"type": "integer", "description": "Default 5."}
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "rea_run",
+      "risk": "exec",
+      "description": "Run ONE static REA command on an authorized target. The complete Evidence is saved under rea/evidence/ in the workspace and you get a compact digest plus the file names; use rea_view to read more. Cite Evidence by its ev_... id. If REA says an engine is missing, report BLOCKED with REA's fix; never guess the result.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {"type": "string", "description": "REA command name, e.g. 'inspect-artifact', 'inspect-managed-members', 'inspect-pe-imports', 'function', 'search'."},
+          "target": {"type": "string", "description": "The target's id (t_...) or full path, or a path inside the workspace (e.g. a file REA extracted)."},
+          "args": {"type": "object", "description": "Other positional arguments by name, e.g. {\"address\": \"main\"} or {\"pattern\": \"password\"}."},
+          "options": {"type": "object", "description": "Command options by name, e.g. {\"max-rows\": 50}."}
+        },
+        "required": ["command", "target"]
+      }
+    },
+    {
+      "name": "rea_view",
+      "risk": "read",
+      "description": "Read part of a saved Evidence file from rea/evidence/: give 'path' (e.g. 'normalized_result.user_strings' or 'records[0].normalized_result') to page through it, or 'search' to find which paths mention a name or string. Without either, shows the top-level structure.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string", "description": "Evidence file name, e.g. '002-inspect-managed-members.json' (as rea_run listed it)."},
+          "path": {"type": "string", "description": "Dotted path into the JSON, with [n] for list items."},
+          "search": {"type": "string", "description": "Find keys or values containing this text."},
+          "offset": {"type": "integer", "description": "First list item to show (default 0)."},
+          "limit": {"type": "integer", "description": "How many list items (default 20)."}
+        },
+        "required": ["file"]
+      }
+    },
+    {
+      "name": "rea_guidance",
+      "risk": "read",
+      "description": "Search REA's own reverse-engineering guidance (methods, workflows, what each target type needs), or read one section by the locator a search returned.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "Words to search for, e.g. 'windows pe imports' or 'android manifest'."},
+          "locator": {"type": "string", "description": "Read this section (from a search result) instead of searching."}
+        }
+      }
+    }
+  ]
+}

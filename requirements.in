@@ -1,0 +1,11 @@
+# Direct runtime dependencies. Pinned versions live in requirements.txt
+# (regenerate with: tools\uv\uv.exe pip compile requirements.in -o requirements.txt --python-version 3.12)
+fastapi
+uvicorn
+httpx
+numpy
+pywebview      # native app window - M4
+qtpy           # pywebview's Qt backend: ALIAS draws its window with Qt WebEngine, not Edge/WebView2 - M4
+pyside6        # Qt for Python (bundles its own Chromium-based WebEngine) - M4
+pystray        # tray icon - M4
+pillow         # icons for the tray and the launcher - M4

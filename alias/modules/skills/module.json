@@ -1,0 +1,36 @@
+{
+  "id": "skills",
+  "name": "Skills",
+  "version": "1.0.0",
+  "kind": "capability",
+  "description": "Procedures written as Markdown that ALIAS loads when a task matches (grill, spec, research, retro...). Yours live in the vault under _skills/ and can be edited in Library. ALIAS can propose new skills; they stay inactive until you approve them.",
+  "default_enabled": true,
+  "effects": ["read-vault", "write-vault"],
+  "requires": [],
+  "operations": [
+    {
+      "name": "use_skill",
+      "risk": "read",
+      "description": "Load the full instructions of a skill listed under 'Skills' in your instructions. Do this before starting a task that a skill describes, then follow it.",
+      "parameters": {
+        "type": "object",
+        "properties": {"name": {"type": "string", "description": "Skill name, e.g. 'research'."}},
+        "required": ["name"]
+      }
+    },
+    {
+      "name": "propose_skill",
+      "risk": "write",
+      "description": "Propose a new reusable skill after solving a tricky, repeatable task or after the user corrected how something should be done. It is saved inactive; the user approves it on the Modules page. Only for procedures worth repeating, not one-off facts.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "description": "Short lowercase-hyphenated name, e.g. 'triage-exe'."},
+          "description": {"type": "string", "description": "One line: what it does and when to use it."},
+          "instructions": {"type": "string", "description": "Step-by-step Markdown instructions a future run can follow."}
+        },
+        "required": ["name", "description", "instructions"]
+      }
+    }
+  ]
+}

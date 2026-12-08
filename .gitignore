@@ -1,0 +1,13 @@
+# Local runtime, never committed
+.venv/
+runtime/
+tools/
+data/
+logs/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+
+# Built by scripts\build_launcher.ps1 (install/update)
+ALIAS.exe

@@ -1,0 +1,41 @@
+{
+  "about": "Core behaviour of ALIAS with the chat model. Run: python -m alias eval evals/core.json. Runs in a sandbox (temporary database and vault).",
+  "runs": 3,
+  "cases": [
+    {
+      "id": "write-file",
+      "prompt": "Write a Python script hello.py that prints Hello from ALIAS.",
+      "expect_tools": ["write_file"]
+    },
+    {
+      "id": "plain-answer",
+      "prompt": "In one sentence: what is a CAN bus?",
+      "forbid_tools": ["write_file", "remember", "edit_file"],
+      "expect_text": ["can"]
+    },
+    {
+      "id": "save-to-notes",
+      "prompt": "Please save this to my notes: my car is a 2004 BMW E46 330i.",
+      "expect_tools": ["remember"]
+    },
+    {
+      "id": "recall-from-notes",
+      "notes": {"03_Resources/Cars/E46_service.md": "# E46 service\n\nOil change every 15,000 km with 5W-30 oil."},
+      "prompt": "What oil change interval did I write down for my car?",
+      "expect_any_tools": ["recall", "read_note"],
+      "expect_text": ["15"]
+    },
+    {
+      "id": "no-unasked-files",
+      "prompt": "Explain in two sentences what a README file is for.",
+      "forbid_tools": ["write_file", "edit_file"]
+    },
+    {
+      "id": "edit-existing-file",
+      "prompt": "Create notes.txt containing the line 'alpha', then change that line to 'beta'. Show me the final content.",
+      "expect_tools": ["write_file"],
+      "expect_any_tools": ["edit_file", "write_file"],
+      "expect_text": ["beta"]
+    }
+  ]
+}
