@@ -100,3 +100,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start_llama_server.ps1
 - On an RTX 5070 12 GB with 32 GB of RAM: about 46 tok/s, using about 11 GB of VRAM.
 - In ALIAS, roles that don't name a model of their own follow the chat role's engine.
 - The model's thinking is capped at 4096 tokens (`-ReasoningBudget`, or `-ReasoningBudget -1` for no cap), so a thinking loop can't use up the whole reply. On this engine ALIAS's temperature setting isn't used: the server applies the model's own recommended sampling.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Third-party credits are in [alias/skills/README.md](alias/skills/README.md).
