@@ -1,0 +1,25 @@
+{
+  "id": "spec_gaps",
+  "name": "Spec questions",
+  "version": "1.0.0",
+  "kind": "capability",
+  "description": "Lets a rebuild build project ask about something its spec doesn't say, instead of guessing. ALIAS offers it only to build projects made from a rebuild spec; the question waits on the Projects page, where you can have REA answer it or dismiss it.",
+  "default_enabled": false,
+  "effects": ["write-project-state"],
+  "requires": [],
+  "operations": [
+    {
+      "name": "report_spec_gap",
+      "risk": "write",
+      "description": "Ask about a fact the spec (spec/SPEC.md) doesn't give and you can't build without, instead of guessing it. Ask ONE precise question about the original program's data or behaviour (e.g. 'How are a map's connections stored: entry size, fields and how a map finds its list?'). After it is recorded, end the step: ALIAS holds it until the spec answers the question (a REA investigation adds an addendum to spec/SPEC.md) or the user dismisses it, then runs the step again.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "question": {"type": "string", "description": "The one question, specific enough to answer from the original program."},
+          "needed_for": {"type": "string", "description": "What you need it for in the app (one sentence)."}
+        },
+        "required": ["question"]
+      }
+    }
+  ]
+}

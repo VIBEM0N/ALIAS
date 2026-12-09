@@ -31,6 +31,8 @@ from alias.core import build_core
 from alias.db import Store
 from alias.graph import MapBuilder
 from alias.llm import ModelClient, ModelError
+from alias.monitor import Monitor
+from alias.campaigns import CampaignError
 from alias.projects import ProjectError
 from alias.rea import Rea, ReaError, running_programs
 from alias.runtime import ROLES, Runtime
@@ -104,6 +106,41 @@ class NewInvestigation(BaseModel):
     question: str = Field(min_length=3, max_length=10_000)
     name: str = Field(default="", max_length=120)
     workflow: str = Field(default="", max_length=80)            # an REA guided workflow id, or "" for none
+    purpose: str = Field(default="understand", pattern="^(understand|rebuild)$")
+    systems: str = Field(default="", max_length=500)             # the parts to rebuild (purpose 'rebuild')
+
+
+class BuildBody(BaseModel):
+    what: str = Field(min_length=3, max_length=2000)
+    app_type: str = Field(default="python_tk", pattern="^(python_tk|html)$")
+    systems: str = Field(default="", max_length=500)
+
+
+class NewCampaign(BaseModel):
+    target_id: str
+    goal: str = Field(min_length=5, max_length=1000)
+    name: str = Field(default="", max_length=100)
+    leave_out: str = Field(default="", max_length=500)
+
+
+class CampaignSystem(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    scope: str = Field(default="", max_length=300)
+    depends_on: list[str] = Field(default_factory=list, max_length=12)
+    size: str = Field(default="medium", pattern="^(small|medium|large)$")
+
+
+class CampaignSystemsBody(BaseModel):
+    systems: list[CampaignSystem] = Field(max_length=40)
+
+
+class CampaignApprove(BaseModel):
+    mode: str = Field(default="review", pattern="^(review|unattended)$")
+    allowed_tools: list[str] = Field(default_factory=lambda: ["rea_run"], max_length=4)
+
+
+class SkipBody(BaseModel):
+    cascade: bool = False
 
 
 class PlanStep(BaseModel):
@@ -194,6 +231,56 @@ def create_app(
             raise HTTPException(409, str(exc)) from exc
         except (ProjectError, PathError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    campaigns = core.campaigns
+
+    def campaign_call(fn, *args):
+        try:
+            return fn(*args)
+        except KeyError as exc:
+            raise HTTPException(404, "campaign not found") from exc
+        except (CampaignError, ProjectError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    # ------------------------------------------------------------ rebuild campaigns (SPEC §6i)
+    @app.get("/api/campaigns")
+    def list_campaigns() -> list[dict[str, Any]]:
+        return campaigns.list()
+
+    @app.post("/api/campaigns")
+    def new_campaign(body: NewCampaign) -> dict[str, Any]:
+        return campaign_call(campaigns.create, body.name, body.goal, body.target_id, body.leave_out)
+
+    @app.get("/api/campaigns/{cid}")
+    def get_campaign(cid: str) -> dict[str, Any]:
+        c = campaigns.get(cid)
+        if not c:
+            raise HTTPException(404, "campaign not found")
+        c["worker"] = worker_status(store)
+        return c
+
+    @app.put("/api/campaigns/{cid}/systems")
+    def set_campaign_systems(cid: str, body: CampaignSystemsBody) -> dict[str, Any]:
+        return campaign_call(campaigns.set_systems, cid, [s.model_dump() for s in body.systems])
+
+    @app.post("/api/campaigns/{cid}/approve")
+    def approve_campaign(cid: str, body: CampaignApprove) -> dict[str, Any]:
+        return campaign_call(campaigns.approve, cid, body.mode, body.allowed_tools)
+
+    @app.post("/api/campaigns/{cid}/{action}")
+    def campaign_action(cid: str, action: str) -> dict[str, Any]:
+        fn = {"pause": campaigns.pause, "resume": campaigns.resume, "cancel": campaigns.cancel}.get(action)
+        if not fn:
+            raise HTTPException(404, "unknown action")
+        return campaign_call(fn, cid)
+
+    @app.post("/api/campaigns/{cid}/systems/{idx}/approve-spec")
+    def approve_campaign_spec(cid: str, idx: int) -> dict[str, Any]:
+        return campaign_call(campaigns.approve_spec, cid, idx)
+
+    @app.post("/api/campaigns/{cid}/systems/{idx}/skip")
+    def skip_campaign_system(cid: str, idx: int, body: SkipBody) -> dict[str, Any]:
+        return campaign_call(campaigns.skip, cid, idx, body.cascade)
 
     def conversation_call(fn, *args):
         try:
@@ -350,6 +437,23 @@ def create_app(
     @app.get("/api/hardware")
     def hardware(fresh: bool = False) -> dict[str, Any]:
         return runtime.hardware.profile(fresh=fresh)
+
+    monitor = Monitor(get_settings, runtime.hardware, is_local=is_local_url)
+
+    @app.get("/api/monitor")
+    def live_monitor() -> dict[str, Any]:
+        """The monitor widget: CPU, RAM and GPU, the model's live tokens (llama.cpp), and what is running."""
+        snap = dict(monitor.snapshot())
+        lanes = worker_status(store).get("lanes", {})
+        running = store.rows("SELECT id, name, status, lane, conversation_id FROM projects WHERE status IN ('planning','running') "
+                             "AND archived_at IS NULL ORDER BY updated_at DESC")
+        for p in running:
+            step = store.rows("SELECT idx, title, started_at FROM project_steps WHERE project_id=? AND status='running' "
+                              "ORDER BY idx LIMIT 1", (p["id"],))
+            p["step"] = step[0] if step else None
+        snap["lanes"] = {k: {"state": v.get("state"), "alive": v.get("alive")} for k, v in lanes.items()}
+        snap["running"] = running
+        return snap
 
     @app.get("/api/runtime")
     def runtime_state() -> dict[str, Any]:
@@ -801,7 +905,34 @@ def create_app(
         p["live_events"] = store.list_events(current["job_id"], tail=12) if current and current["job_id"] else []
         p["files"] = artifacts.list_for(p["conversation_id"]) if p["conversation_id"] else []
         p["worker"] = worker_status(store)
+        p["spec"] = projects.spec_status(p)                       # rebuild hand-off (SPEC §6h)
+        p["gaps"] = projects.gaps(pid)                            # spec questions (SPEC §6h.4)
+        p["builds"] = store.rows("SELECT id, name, status FROM projects WHERE source_project_id=? AND purpose='build' "
+                                 "AND archived_at IS NULL "
+                                 "ORDER BY created_at", (pid,))
+        source = projects.get(p["source_project_id"]) if p.get("source_project_id") else None
+        p["source"] = {"id": source["id"], "name": source["name"]} if source else None
         return p
+
+    @app.post("/api/projects/{pid}/build")
+    def build_from(pid: str, body: BuildBody) -> dict[str, Any]:
+        return project_call(projects.build_from, pid, body.what, body.app_type, body.systems)
+
+    @app.post("/api/projects/{pid}/gaps/{n}/ask")
+    def ask_gap(pid: str, n: int) -> dict[str, Any]:
+        """'Ask REA' about a build's spec question: a small investigation on the original target (SPEC §6h.4)."""
+        project_call(projects.ask_gap, pid, n)
+        return get_project(pid)
+
+    @app.post("/api/projects/{pid}/gaps/{n}/dismiss")
+    def dismiss_gap(pid: str, n: int) -> dict[str, Any]:
+        project_call(projects.dismiss_gap, pid, n)
+        return get_project(pid)
+
+    @app.get("/api/projects/{pid}/risky-operations")
+    def project_risky_operations(pid: str) -> list[dict[str, str]]:
+        """The approval checklist for one project (a build project offers run_python for itself only)."""
+        return project_call(projects.approval_operations, pid)
 
     @app.put("/api/projects/{pid}/plan")
     def put_plan(pid: str, body: PlanBody) -> dict[str, Any]:
@@ -896,7 +1027,8 @@ def create_app(
                 method = re.sub(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`", lambda m: "`" + m.group(1).replace("_", "-") + "`",
                                 str(call.data.get("rendered_prompt", "")))
         name = body.name.strip() or f"{target['name']}: {body.question.strip()[:60]}"
-        return project_call(projects.create, name, body.question.strip(), "rea", target["id"], method)
+        return project_call(projects.create, name, body.question.strip(), "rea", target["id"], method,
+                            body.purpose, body.systems)
 
     # -- artifacts ------------------------------------------------------------
     @app.get("/api/artifacts")

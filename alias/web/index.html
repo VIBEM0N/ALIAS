@@ -51,6 +51,7 @@
       </header>
       <section id="messages" aria-live="polite"></section>
       <footer id="composer">
+        <div class="monitor hidden" data-place="chat"></div>
         <div id="slash-menu" class="slash-menu hidden" role="listbox"></div>
         <div class="composer-inner">
           <div id="composer-box" class="composer-box">
@@ -84,6 +85,7 @@
           <button id="proj-new" class="btn btn-primary">+ Project</button>
         </div>
       </header>
+      <div class="monitor hidden" data-place="projects"></div>
       <div class="split">
         <div id="proj-list" class="pane-list"></div>
         <div id="proj-detail" class="pane-detail"><div class="muted pad">Select a project, or create one with + Project.</div></div>
@@ -100,6 +102,7 @@
           <button id="rea-add" class="btn btn-primary">+ Target</button>
         </div>
       </header>
+      <div class="monitor hidden" data-place="rea"></div>
       <div id="rea-page" class="page-scroll"></div>
     </section>
 
@@ -324,18 +327,51 @@
     </form>
   </dialog>
 
+  <dialog id="build-dialog">
+    <form method="dialog" id="build-form">
+      <h2>Build from this spec</h2>
+      <p class="muted" id="build-source"></p>
+      <label>What should ALIAS build?
+        <textarea name="what" rows="3" placeholder="e.g. A map and wild-encounter editor for my own game, saving to JSON"></textarea>
+      </label>
+      <label>App type
+        <select name="app_type">
+          <option value="python_tk">Python desktop app (ALIAS can run its tests and check it starts)</option>
+          <option value="html">Single web page (opens in any browser; you run its tests there)</option>
+        </select>
+      </label>
+      <label>Parts to include (at most 3) <input name="systems" type="text" maxlength="500"></label>
+      <p class="muted small-note">A new project gets only the spec (spec/SPEC.md): no evidence, no decompiled code, no REA tools. It writes the spec's examples as tests first, then the app. It's done only when the tests pass and the app starts. Nothing runs until you approve its plan.</p>
+      <div class="dialog-actions">
+        <span id="build-error" class="error-text"></span>
+        <button value="cancel" class="btn" formnovalidate>Cancel</button>
+        <button id="build-create" value="create" class="btn btn-primary">Create and plan</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="inv-dialog">
     <form method="dialog" id="inv-form">
       <h2>New investigation</h2>
       <p class="muted" id="inv-target"></p>
+      <label>Purpose
+        <select name="purpose">
+          <option value="understand">Understand it: a report on how it works</option>
+          <option value="rebuild">Rebuild something like it: a spec to build your own app from</option>
+          <option value="campaign">Rebuild campaign: system by system, into one engine of your own</option>
+        </select>
+      </label>
       <label>Question: what do you want to find out?
         <textarea name="question" rows="4" placeholder="e.g. What does it check before starting Python, and what does it start?"></textarea>
+      </label>
+      <label id="inv-systems-row" hidden><span id="inv-systems-label">Parts to rebuild</span>
+        <input name="systems" type="text" maxlength="500" placeholder="e.g. maps and wild encounters">
       </label>
       <label>Method
         <select name="workflow"><option value="">ALIAS decides</option></select>
       </label>
       <label>Name (optional) <input name="name" type="text" maxlength="120"></label>
-      <p class="muted small-note">ALIAS drafts a plan first; nothing runs until you approve it. The result is a report where every finding cites REA evidence.</p>
+      <p class="muted small-note" id="inv-note">ALIAS drafts a plan first; nothing runs until you approve it. The result is a report where every finding cites REA evidence.</p>
       <div class="dialog-actions">
         <span id="inv-error" class="error-text"></span>
         <button value="cancel" class="btn" formnovalidate>Cancel</button>

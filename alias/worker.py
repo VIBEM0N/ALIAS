@@ -132,6 +132,8 @@ class Worker:
 
     def tick(self, lane: str = "main") -> bool:
         """Do one unit of work on a lane. Returns False when there was nothing to do."""
+        # campaigns (SPEC §6i) are scheduled from both lanes: either may be busy for an hour with one step
+        scheduled = self.core.campaigns is not None and self.core.campaigns.tick()
         work = self.core.projects.next_work(lane)
         if work:
             kind, project = work
@@ -146,7 +148,7 @@ class Worker:
                 self.core.projects.run_step(project["id"], should_stop=self.stopping.is_set)
             self._state("idle", "", lane)
             return True
-        return self._embed_some() if lane == "main" else False
+        return (self._embed_some() if lane == "main" else False) or scheduled
 
     def _embed_some(self) -> bool:
         if time.time() < self._embed_retry_at:

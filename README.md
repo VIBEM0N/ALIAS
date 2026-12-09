@@ -80,6 +80,17 @@ ALIAS loads the chat model in LM Studio itself when it isn't loaded, so the embe
 
 A full model-driven investigation has run live (a 16 MB GBA ROM, Qwen4 on llama.cpp): 7 of 7 steps, and the report passed the evidence check.
 
+**Rebuild something like it:** choose *Rebuild something like it* when you start an investigation and name the parts (for example "maps and wild encounters"). The investigation also writes `SPEC.md`: cited data layouts, the logic in plain words and real examples, never decompiled code. When it's done, **Build from this...** starts a project that sees only that spec. It writes the examples as tests, then the app (a Python desktop app or a web page), and it is done only when the tests pass and the app starts. Python runs only if you tick it for that project.
+
+**Spec questions (0.6.0):** when a build needs something its spec doesn't say, it asks instead of guessing, and its step waits. The question shows on the project and in its chat. **Ask REA** answers it with a small investigation on the original program, which reuses the open analysis. The answer is added to the spec only when it passes the same evidence check, and then the build carries on. **Dismiss** lets the build go on with a marked placeholder. A build may ask at most 5 questions.
+
+**Rebuild campaigns (0.6.0):** for a whole program, choose *Rebuild campaign* when you start an investigation.
+- A survey maps the program's systems. You edit and approve the list (at most 12, each after what it needs) and choose whether to review each spec or run unattended.
+- ALIAS then investigates and builds one system at a time into one engine of your own, written only from specs. Every test so far must keep passing after each system, so a system that breaks an earlier one stops the campaign there.
+- The next system is investigated while the current one builds.
+- A final step assembles a runnable app with made-up sample content (nothing from the original).
+- A campaign carries on after a restart. You can pause it or skip a system on its page.
+
 **Share a clean copy:** `powershell -ExecutionPolicy Bypass -File scripts\export_clean.ps1` makes `dist\ALIAS-<version>\` and a zip from the last commit: the code only, without your chats, notes, settings, logs or git history. The script checks the copy for your email and local paths before zipping. Add `-Repo <folder>` to also update a separate public git repo (its own history and identity) to match the copy.
 
 **Any model can use tools.** Models that weren't trained for tool calling (LM Studio shows this) get ALIAS's tools in **JSON mode**. ALIAS describes the tools, and LM Studio forces each reply to be either a valid tool call or an answer. Switch it per model under **Models › Tool calls** (Auto, Native or JSON). Replies made this way say "JSON tool calls" in Chat.

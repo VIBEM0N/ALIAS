@@ -20,7 +20,7 @@ CACHE_S = 5.0
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
-_QUERY = "index,name,memory.total,memory.used,memory.free,utilization.gpu"
+_QUERY = "index,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu"
 
 
 def _nvidia_smi() -> str | None:
@@ -41,15 +41,20 @@ def parse_gpus(csv_text: str) -> list[dict[str, Any]]:
             idx, name, total, used, free = int(parts[0]), parts[1], float(parts[2]), float(parts[3]), float(parts[4])
         except ValueError:
             continue
-        util = None
+        util = temp = None
         if len(parts) > 5:
             try:
                 util = float(parts[5])
             except ValueError:
                 pass
+        if len(parts) > 6:
+            try:
+                temp = float(parts[6])
+            except ValueError:
+                pass
         gpus.append({"index": idx, "name": name, "vendor": "nvidia",
                      "vram_total_gib": round(total / 1024, 2), "vram_used_gib": round(used / 1024, 2),
-                     "vram_free_gib": round(free / 1024, 2), "utilization_pct": util})
+                     "vram_free_gib": round(free / 1024, 2), "utilization_pct": util, "temperature_c": temp})
     return gpus
 
 
@@ -90,8 +95,8 @@ class Hardware:
         self._gpus = gpus or (lambda: detect_gpus(runner))
         self._cache: tuple[float, dict[str, Any]] | None = None
 
-    def profile(self, fresh: bool = False) -> dict[str, Any]:
-        if self._cache and not fresh and time.time() - self._cache[0] < CACHE_S:
+    def profile(self, fresh: bool = False, max_age: float = CACHE_S) -> dict[str, Any]:
+        if self._cache and not fresh and time.time() - self._cache[0] < max_age:
             return self._cache[1]
         gpus = self._gpus()
         prof = {"gpus": gpus, **system_ram(),

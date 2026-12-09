@@ -115,6 +115,7 @@
   // ------------------------------------------------------------------ views
   function showView(name) {
     state.view = name;
+    scheduleMonitor(50);
     document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + name));
     document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
     if (name === "library") loadLibrary();
@@ -378,6 +379,104 @@
     refreshMeter();
   }
 
+  // ------------------------------------------------------------------ live monitor (alias/monitor.py)
+  // One widget: what is running, the model's tokens as they come (llama.cpp), and CPU, RAM and GPU.
+  // Shown on Projects, and in Chat while a reply streams. Polls only while it is on screen.
+  const monitor = { timer: null };
+
+  // Where the widget goes on the page in front, given the latest reading (null: nowhere).
+  function monitorPlace(snap) {
+    if (document.hidden) return null;
+    if (state.view === "projects" || state.view === "rea") return state.view;
+    if (state.view !== "chat") return null;
+    if (state.streaming) return "chat";
+    // a project's own conversation while that project runs (its steps report here)
+    const conv = state.conversations.find(c => c.id === state.currentId);
+    return snap && conv && snap.running.some(p => p.conversation_id === conv.id || p.id === conv.project_id) ? "chat" : null;
+  }
+
+  function scheduleMonitor(delay = 1500) {
+    clearTimeout(monitor.timer);
+    monitor.timer = setTimeout(tickMonitor, delay);
+  }
+
+  async function tickMonitor() {
+    const hideAll = (except) => document.querySelectorAll(".monitor").forEach(m => {
+      if (m.dataset.place !== except) m.classList.add("hidden");
+    });
+    if (document.hidden || !["projects", "rea", "chat"].includes(state.view)) { hideAll(null); scheduleMonitor(2000); return; }
+    let snap = null;
+    try { snap = await api("/api/monitor"); } catch (_) { /* older server, or it is restarting */ }
+    const place = monitorPlace(snap);
+    hideAll(place);
+    const box = place && document.querySelector(`.monitor[data-place="${place}"]`);
+    if (box && snap) renderMonitor(box, snap, place); else if (box) box.classList.add("hidden");
+    const busy = snap && (snap.running.length || snap.models.some(m => m.phase !== "idle"));
+    scheduleMonitor(place && (busy || state.streaming) ? 1500 : 4000);
+  }
+
+  function monBar(pct, hot) {
+    const p = Math.max(0, Math.min(100, pct || 0));
+    return el("span", { class: "mon-bar" }, el("span", { class: "mon-fill" + (hot || p >= 90 ? " hot" : p >= 70 ? " warm" : ""), style: `width:${p}%` }));
+  }
+
+  function fmtAgo(since) {
+    const s = Math.max(0, Math.round(Date.now() / 1000 - since));
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+  }
+
+  function renderMonitor(box, s, place) {
+    box.innerHTML = "";
+    box.classList.remove("hidden");
+    // What is running
+    const what = el("div", { class: "mon-row mon-what" });
+    if (s.running.length) {
+      for (const p of s.running.slice(0, 2)) {
+        const tag = p.lane === "rea" ? "REA" : "Project";
+        what.append(el("span", { class: "mon-run", title: p.name }, el("span", { class: "mon-dot" }),
+          el("strong", { text: `${tag}: ` }), document.createTextNode(p.step
+            ? `step ${p.step.idx + 1}, ${p.step.title} (${fmtAgo(p.step.started_at)})` : `${p.name} (${p.status})`)));
+      }
+    } else what.append(el("span", { class: "muted", text: state.streaming && place === "chat" ? "Replying..." : "Nothing running" }));
+    box.append(what);
+    // The model's tokens
+    const active = s.models.filter(m => m.phase !== "idle");
+    for (const m of (active.length ? active : s.models.slice(0, 1))) {
+      const row = el("div", { class: "mon-row mon-model" }, el("span", { class: "mon-label", text: m.model }));
+      const ctx = m.n_ctx ? ` · context ${fmtTokens(m.prompt_tokens + m.generated)} / ${fmtTokens(m.n_ctx)}` : "";
+      if (m.phase === "writing") {
+        row.append(el("span", { class: "mon-phase writing", text: "writing" }),
+          el("span", { text: `${m.generated.toLocaleString()} tokens` + (m.tok_s ? ` · ${m.tok_s} tok/s` : "") + ctx }));
+      } else if (m.phase === "reading") {
+        const pct = m.prompt_tokens ? Math.round(m.prompt_done / m.prompt_tokens * 100) : 0;
+        row.append(el("span", { class: "mon-phase reading", text: "reading the prompt" }), monBar(pct),
+          el("span", { text: `${fmtTokens(m.prompt_done)} / ${fmtTokens(m.prompt_tokens)}` + ctx }));
+      } else {
+        row.append(el("span", { class: "mon-phase", text: "idle" }),
+          el("span", { class: "muted", text: m.prompt_tokens ? `last prompt ${fmtTokens(m.prompt_tokens)}${m.n_ctx ? " / " + fmtTokens(m.n_ctx) : ""}` : "" }));
+      }
+      box.append(row);
+    }
+    if (!s.models.length && (s.running.length || place === "chat")) {
+      box.append(el("div", { class: "mon-row muted", text: "Live token counts come from llama.cpp; LM Studio shows a reply's speed when it finishes." }));
+    }
+    // The PC
+    const r = s.resources || {};
+    const res = el("div", { class: "mon-row mon-res" });
+    if (r.cpu_pct != null) res.append(el("span", { class: "mon-label", text: "CPU" }), monBar(r.cpu_pct), el("span", { text: `${Math.round(r.cpu_pct)}%` }));
+    if (r.ram_total_gib) {
+      res.append(el("span", { class: "mon-label", text: "RAM" }), monBar(r.ram_used_gib / r.ram_total_gib * 100),
+        el("span", { text: `${r.ram_used_gib} / ${r.ram_total_gib} GiB` }));
+    }
+    for (const g of r.gpus || []) {
+      const name = (r.gpus.length > 1 ? `GPU ${g.index}` : "GPU");
+      if (g.utilization_pct != null) res.append(el("span", { class: "mon-label", text: name, title: g.name }), monBar(g.utilization_pct), el("span", { text: `${Math.round(g.utilization_pct)}%` }));
+      res.append(el("span", { class: "mon-label", text: "VRAM" }), monBar(g.vram_used_gib / g.vram_total_gib * 100),
+        el("span", { text: `${g.vram_used_gib} / ${g.vram_total_gib} GiB` + (g.temperature_c != null ? ` · ${Math.round(g.temperature_c)}°C` : "") }));
+    }
+    box.append(res);
+  }
+
   // ------------------------------------------------------------------ context meter (alias/context.py)
   function fmtTokens(n) { return n >= 1000 ? (n / 1000).toFixed(1) + "K" : String(n); }
 
@@ -470,6 +569,9 @@
         el("span", { class: "chip-size", text: a.kind === "folder" ? `${a.files} files` : fmtSize(a.size) })))));
     }
     if (meta.artifacts && meta.artifacts.length) art.append(artifactCards(meta.artifacts));
+    if (meta.gaps && meta.project_id) for (const n of meta.gaps) {           // a build step held on a spec question
+      art.append(el("div", { class: "gap-card" }, el("strong", { text: `Question ${n}` }), gapButtons(meta.project_id, n, null)));
+    }
     if (m.role === "assistant" && m.content && m.content.trim()) {
       const tools = el("div", { class: "msg-tools" });
       const readBtn = el("button", { class: "tool-btn", text: "🔊 Read aloud", title: "Read this reply aloud (Windows voice, offline)" });
@@ -622,6 +724,7 @@
     if (!text) return;
     state.streaming = true;
     setBusy(true);
+    scheduleMonitor(300);
     try {
       if (state.switching) await state.switching.catch(() => {});   // a model switch from the top bar lands first
       if (!state.currentId) {
@@ -1227,6 +1330,9 @@
   const STATUS_TEXT = { planning: "Planning...", awaiting_approval: "Plan ready for review", running: "Running",
     paused: "Paused", needs_review: "Needs review", done: "Done", cancelled: "Cancelled", failed: "Failed",
     clarifying: "Has questions for you", waiting: "Waiting for you" };
+  // A campaign's engine waits for the campaign, not for you (unless a spec question is open: see projects.py)
+  const projectStatusText = (p) => p.status === "waiting" && p.campaign_id && p.purpose === "build" && !(p.error || "").startsWith("Waiting on spec")
+    ? "Waiting for the campaign" : (STATUS_TEXT[p.status] || p.status);
   const KIND_TEXT = { research: "research", prototype: "prototype", decision: "decision", build: "build", task: "for you" };
   const STEP_ICON = { pending: "○", running: "◐", done: "✓", failed: "✗" };
   const EDITABLE = ["awaiting_approval", "paused", "needs_review"];
@@ -1247,14 +1353,26 @@
       state.projectId = null;
       $("#proj-detail").innerHTML = '<div class="muted pad">Select a project, or create one with + Project.</div>';
     }
+    let camps = [];
+    if (!archived) { try { camps = await api("/api/campaigns"); } catch (_) { camps = []; } }
+    if (state.campaignId && !camps.some(c => c.id === state.campaignId)) state.campaignId = null;
+    for (const c of camps) {
+      list.append(el("button", { class: "lib-item" + (c.id === state.campaignId ? " active" : ""), "data-cid": c.id, onclick: () => openCampaign(c.id) },
+        el("span", { class: "kind-tag rebuild", text: "CAMPAIGN", title: "Rebuild campaign: many systems, one engine (SPEC §6i)" }),
+        el("span", { text: c.name }),
+        el("span", { class: "lpath" }, el("span", { class: "pstatus " + campaignClass(c.status), text: CAMPAIGN_STATUS[c.status] || c.status }),
+          document.createTextNode(c.system_count ? `  ${c.done_count}/${c.system_count} systems` : ""))));
+    }
     for (const p of items) {
       list.append(el("button", { class: "lib-item" + (p.id === state.projectId ? " active" : ""), onclick: () => openProject(p.id) },
-        p.lane === "rea" ? el("span", { class: "kind-tag rea", text: "REA", title: "Reverse-engineering investigation (runs in its own lane)" }) : null,
+        p.lane === "rea" ? el("span", { class: "kind-tag rea", text: "REA", title: "Reverse-engineering investigation (runs in its own lane)" })
+          : p.purpose === "build" ? el("span", { class: "kind-tag rebuild", text: "BUILD", title: "Built from a rebuild spec" }) : null,
         el("span", { text: p.name }),
-        el("span", { class: "lpath" }, el("span", { class: "pstatus " + p.status, text: STATUS_TEXT[p.status] || p.status }),
+        el("span", { class: "lpath" }, el("span", { class: "pstatus " + p.status, text: projectStatusText(p) }),
           document.createTextNode(p.step_count ? `  ${p.done_count}/${p.step_count} steps` : ""))));
     }
     if (state.projectId) openProject(state.projectId, true);
+    else if (state.campaignId) openCampaign(state.campaignId);
   }
 
   function stopProjectPolling() { clearTimeout(state.projectTimer); state.projectTimer = null; }
@@ -1262,6 +1380,7 @@
   async function openProject(id, quiet) {
     if (state.projectId !== id) state.planDirty = false;
     state.projectId = id;
+    state.campaignId = null;
     stopProjectPolling();
     if (!quiet) document.querySelectorAll("#proj-list .lib-item").forEach(b => b.classList.remove("active"));
     let p;
@@ -1269,6 +1388,9 @@
       $("#proj-detail").innerHTML = ""; $("#proj-detail").append(el("div", { class: "error-text pad", text: e.message })); return;
     }
     if (state.planDirty && EDITABLE.includes(p.status)) return;     // don't overwrite unsaved edits
+    if (p.purpose === "build" && EDITABLE.includes(p.status)) {     // its own checklist: Python for this project only, no REA
+      try { p.risky = await api(`/api/projects/${id}/risky-operations`); } catch (_) { p.risky = null; }
+    }
     renderProject(p);
     if (["planning", "running"].includes(p.status) && state.view === "projects") {
       state.projectTimer = setTimeout(async () => { await loadProjects(); }, 2000);
@@ -1333,7 +1455,7 @@
       title: busy ? stopFirst : "Delete this project, its steps and its chat", onclick: () => deleteProject(p) }));
 
     wrap.append(el("div", { class: "proj-head" }, el("h2", { text: p.name }),
-      el("span", { class: "pstatus " + p.status, text: STATUS_TEXT[p.status] || p.status })), actions);
+      el("span", { class: "pstatus " + p.status, text: projectStatusText(p) })), actions);
     if (!p.worker.alive && ["planning", "running"].includes(p.status)) {
       wrap.append(el("div", { class: "error-box", text: "The background worker is not running, so this project won't advance. Restart ALIAS; see logs/worker_latest.log." }));
     }
@@ -1343,11 +1465,34 @@
       wrap.append(el("div", { class: "info-box rea-target-line" }, el("span", { class: "kind-tag rea", text: "REA" }),
         el("strong", { text: p.target.name }), el("span", { class: "muted", text: "  " + p.target.path })));
     }
+    if (p.source && p.purpose === "gap") {
+      wrap.append(el("div", { class: "info-box" }, el("span", { class: "kind-tag rebuild", text: "QUESTION" }),
+        document.createTextNode(" Answers a build's question about the rebuild spec of "),
+        el("a", { href: "#", text: p.source.name, onclick: (e) => { e.preventDefault(); openProject(p.source.id); } }),
+        document.createTextNode(". Its ADDENDUM.md is added to that SPEC.md when it passes the check.")));
+    } else if (p.campaign_id && p.purpose === "build") {
+      wrap.append(el("div", { class: "info-box" }, el("span", { class: "kind-tag rebuild", text: "ENGINE" }),
+        document.createTextNode(" The engine of a rebuild campaign: one system per step, each written only from its spec (spec/<system>/SPEC.md)." +
+          (p.source ? " Building now from the spec of " : "")),
+        p.source ? el("a", { href: "#", text: p.source.name, onclick: (e) => { e.preventDefault(); openProject(p.source.id); } }) : null,
+        document.createTextNode(p.source ? "." : "")));
+    } else if (p.source) {
+      wrap.append(el("div", { class: "info-box" }, el("span", { class: "kind-tag rebuild", text: "BUILD" }),
+        document.createTextNode(" Built from the rebuild spec of "),
+        el("a", { href: "#", text: p.source.name, onclick: (e) => { e.preventDefault(); openProject(p.source.id); } }),
+        document.createTextNode(". This project sees only spec/SPEC.md.")));
+    }
     wrap.append(goal);
+    if (p.spec && p.spec.applies) wrap.append(specBox(p));
+    if (p.gaps && p.gaps.length) wrap.append(gapsBox(p));
     if (p.error) wrap.append(el("div", { class: "error-box", text: p.error }));
     if (p.status === "planning") wrap.append(el("div", { class: "muted", text: "ALIAS is drafting a plan. This takes a moment with a local model." }));
     if (p.status === "clarifying") wrap.append(questionsBox(p));
-    if (p.status === "waiting") wrap.append(el("div", { class: "info-box", text: "Only steps for you are left right now. Do them, then press Mark done; the plan continues from there." }));
+    const openGaps = (p.gaps || []).filter(g => g.build && g.build.id === p.id && ["open", "asking"].includes(g.status));
+    const engine = p.campaign_id && p.purpose === "build";
+    if (p.status === "waiting" && !openGaps.length) wrap.append(el("div", { class: "info-box", text: engine
+      ? "This is the engine of a rebuild campaign: it waits here until the campaign adds the next system (or the final assembly)."
+      : "Only steps for you are left right now. Do them, then press Mark done; the plan continues from there." }));
     if (p.decisions && p.decisions.length) wrap.append(decisionsBox(p));
 
     if (EDITABLE.includes(p.status) && p.steps.length) {
@@ -1365,7 +1510,7 @@
 
   // Steps run unattended, so risky operations must be allowed up front (alias/approvals.py PlanApprover).
   function permissionBox(p) {
-    const risky = state.risky || [];
+    const risky = p.risky || state.risky || [];
     if (!risky.length) return null;
     const allowed = JSON.parse(p.allowed_tools || "[]");     // investigations start with rea_run ticked (projects.create)
     const box = el("div", { class: "perm-box" },
@@ -1376,8 +1521,267 @@
       cb.checked = allowed.includes(op.name);
       box.append(el("label", { class: "perm" }, cb,
         document.createTextNode(` ${op.name} (${op.module}: ${op.risk === "exec" ? "runs code on this PC" : "uses the internet"})`)));
+      if (op.note) box.append(el("div", { class: "muted small-note", text: op.note }));
+      if (op.warning) box.append(el("div", { class: "warn-text small-note", text: "⚠ " + op.warning }));
     }
     return box;
+  }
+
+  // A rebuild investigation's SPEC.md: whether it passed the spec check, and "Build from this" (SPEC §6h).
+  function specBox(p) {
+    const s = p.spec;
+    const box = el("div", { class: "spec-box" });
+    if (s.ready) {
+      box.append(el("h3", { text: "Rebuild spec ✓" }),
+        el("p", { class: "muted", text: "SPEC.md passed the spec check: cited data layouts, real examples, no decompiled code." }),
+        el("button", { class: "btn btn-primary", text: "Build from this...", onclick: () => openBuildDialog(p) }));
+    } else if (s.exists && s.ok) {
+      box.append(el("h3", { text: "Rebuild spec ✓" }), el("p", { class: "muted", text: "SPEC.md passes the spec check. Build from this becomes available when the investigation is done." }));
+    } else if (s.exists) {
+      box.append(el("h3", { text: "Rebuild spec: not passing yet" }));
+      const ul = el("ul");
+      for (const problem of s.problems) ul.append(el("li", { text: problem }));
+      box.append(ul);
+    } else {
+      box.append(el("h3", { text: "Rebuild spec" }), el("p", { class: "muted", text: "SPEC.md is written by the step \"Write the rebuild spec\", before the report." }));
+    }
+    if (p.builds && p.builds.length) {
+      box.append(el("p", { class: "muted", text: "Built from this:" }));
+      for (const b of p.builds) {
+        box.append(el("div", {}, el("a", { href: "#", text: b.name, onclick: (e) => { e.preventDefault(); openProject(b.id); } }),
+          el("span", { class: "pstatus " + b.status, text: "  " + (STATUS_TEXT[b.status] || b.status) })));
+      }
+    }
+    return box;
+  }
+
+  // Spec questions (SPEC §6h.4): a build asks instead of guessing; "Ask REA" answers it from the original program.
+  const GAP_TEXT = { open: "open", asking: "REA is looking", answered: "answered", not_found: "REA couldn't find it", dismissed: "dismissed" };
+  function gapsBox(p) {
+    const box = el("div", { class: "spec-box gaps-box" });
+    const own = p.purpose === "build";
+    box.append(el("h3", { text: own ? "Questions about the spec" : p.purpose === "gap" ? "The question" : "Questions builds asked about this spec" }));
+    if (own) box.append(el("p", { class: "muted", text: "The build asks when its spec doesn't say something, and its step waits. Ask REA answers from the original program and adds the answer to the spec; Dismiss lets it go on with a marked placeholder." }));
+    for (const g of p.gaps) {
+      const row = el("div", { class: "gap" },
+        el("div", {}, el("strong", { text: `${g.n}. ` }), document.createTextNode(g.question),
+          el("span", { class: "pstatus " + (g.status === "answered" ? "done" : ["open", "asking"].includes(g.status) ? "waiting" : "cancelled"),
+            text: "  " + (GAP_TEXT[g.status] || g.status) })));
+      if (g.needed_for) row.append(el("div", { class: "muted", text: "For: " + g.needed_for }));
+      if (!own && g.build) row.append(el("div", { class: "muted" }, document.createTextNode("Asked by "),
+        el("a", { href: "#", text: g.build.name, onclick: (e) => { e.preventDefault(); openProject(g.build.id); } })));
+      if (g.gap_project && p.purpose !== "gap") row.append(el("div", { class: "muted" }, document.createTextNode("REA: "),
+        el("a", { href: "#", text: g.gap_project.name, onclick: (e) => { e.preventDefault(); openProject(g.gap_project.id); } }),
+        el("span", { text: "  (" + (STATUS_TEXT[g.gap_project.status] || g.gap_project.status) + ")" })));
+      if (g.error) row.append(el("div", { class: "error-text", text: g.error }));
+      if (own && (g.can_ask || g.can_dismiss)) row.append(gapButtons(p.id, g.n, g));
+      box.append(row);
+    }
+    return box;
+  }
+
+  function gapButtons(pid, n, g) {
+    const err = el("span", { class: "error-text" });
+    const act = async (what, b) => {
+      b.disabled = true;
+      try {
+        await api(`/api/projects/${pid}/gaps/${n}/${what}`, { method: "POST" });
+        bar.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+        if (state.view === "projects") await loadProjects();
+        err.textContent = what === "ask" ? "Asked REA: see its investigation on the Projects page." : "Dismissed.";
+        err.className = "muted";
+      } catch (e) { err.textContent = e.message; b.disabled = false; }
+    };
+    const bar = el("div", { class: "proj-actions" });
+    if (!g || g.can_ask) { const b = el("button", { class: "btn btn-primary", text: "Ask REA", title: "A small REA investigation answers this from the original program" }); b.onclick = () => act("ask", b); bar.append(b); }
+    if (!g || g.can_dismiss) { const b = el("button", { class: "btn", text: "Dismiss", title: "Go on without it: a marked placeholder, noted in GAPS.md" }); b.onclick = () => act("dismiss", b); bar.append(b); }
+    bar.append(err);
+    return bar;
+  }
+
+  // ------------------------------------------------------------------ rebuild campaigns (SPEC §6i)
+  const CAMPAIGN_STATUS = { surveying: "Surveying", awaiting_approval: "List ready for review", running: "Running",
+    paused: "Paused", needs_review: "Needs review", done: "Done", cancelled: "Cancelled" };
+  const STAGE_TEXT = { proposed: "proposed", waiting: "waiting", investigating: "investigating", spec_ready: "spec ready",
+    building: "building", done: "built", failed: "stopped", skipped: "skipped" };
+  const STAGE_CLASS = { investigating: "running", building: "running", spec_ready: "awaiting_approval", done: "done",
+    failed: "needs_review", skipped: "cancelled", waiting: "paused", proposed: "paused" };
+  const campaignClass = (s) => s === "surveying" ? "running" : s;
+
+  async function openCampaign(id) {
+    if (state.campaignId !== id) state.campaignDraft = null;
+    state.campaignId = id;
+    state.projectId = null;
+    stopProjectPolling();
+    document.querySelectorAll("#proj-list .lib-item").forEach(b => b.classList.toggle("active", b.dataset.cid === id));
+    let c;
+    try { c = await api(`/api/campaigns/${id}`); } catch (e) {
+      $("#proj-detail").innerHTML = ""; $("#proj-detail").append(el("div", { class: "error-text pad", text: e.message })); return;
+    }
+    if (state.campaignDraft && c.status === "awaiting_approval") return;      // don't overwrite the list being edited
+    renderCampaign(c);
+    if (["surveying", "running", "needs_review"].includes(c.status) && state.view === "projects") {
+      state.projectTimer = setTimeout(async () => { await loadProjects(); }, 4000);
+    }
+  }
+
+  async function campaignAction(c, action, body) {
+    try {
+      await api(`/api/campaigns/${c.id}/${action}`, { method: "POST", body });
+      state.campaignDraft = null;
+      await loadProjects();
+    } catch (e) { alert(e.message); }
+  }
+
+  function renderCampaign(c) {
+    const pane = $("#proj-detail");
+    pane.innerHTML = "";
+    const wrap = el("div", { class: "project campaign" });
+    const actions = el("div", { class: "proj-actions" });
+    const btn = (label, onclick, primary, title) => actions.append(el("button", { class: "btn" + (primary ? " btn-primary" : ""), text: label, title: title || "", onclick }));
+    if (["surveying", "running", "needs_review"].includes(c.status)) btn("Pause", () => campaignAction(c, "pause"), false, "Pause the campaign and its running stages");
+    if (["paused", "needs_review"].includes(c.status)) btn("Resume", () => campaignAction(c, "resume"), true);
+    if (!["done", "cancelled"].includes(c.status)) btn("Cancel", async () => {
+      const ok = await confirmDialog({ title: `Cancel the campaign "${c.name}"?`, confirm: "Cancel campaign", danger: true,
+        lines: ["Its running investigations and the engine stop. Nothing is deleted: the specs, the engine and their files stay."] });
+      if (ok) campaignAction(c, "cancel");
+    });
+    if (c.survey) btn("Open survey", () => openProject(c.survey.id));
+    if (c.engine) btn("Open engine", () => openProject(c.engine.id));
+    actions.append(el("button", { class: "btn", text: "Show on map", onclick: () => { state.mapFocus = "campaign:" + c.id; showView("map"); } }));
+    wrap.append(el("div", { class: "proj-head" }, el("h2", { text: c.name }),
+      el("span", { class: "pstatus " + campaignClass(c.status), text: CAMPAIGN_STATUS[c.status] || c.status })), actions);
+    if (c.worker && !c.worker.alive && ["surveying", "running"].includes(c.status)) {
+      wrap.append(el("div", { class: "error-box", text: "The background worker is not running, so this campaign won't advance. Restart ALIAS; see logs/worker_latest.log." }));
+    }
+    if (c.target) wrap.append(el("div", { class: "info-box rea-target-line" }, el("span", { class: "kind-tag rea", text: "REA" }),
+      el("strong", { text: c.target.name }), el("span", { class: "muted", text: "  " + c.target.path })));
+    wrap.append(el("div", { class: "proj-goal", text: "Goal: " + c.goal + (c.leave_out ? `  (leaving out: ${c.leave_out})` : "") }));
+    if (c.error) wrap.append(el("div", { class: "error-box", text: c.error }));
+    const est = c.estimate || {};
+    if (c.approved_at) wrap.append(el("div", { class: "muted", text: `${est.spent_hours} h so far, about ${est.left_hours} h left` +
+      (est.measured ? " (from the stages done so far)." : " (first guess: 3 h per investigation, 1.5 h per build; the lanes overlap).") }));
+    if (c.status === "surveying") wrap.append(el("div", { class: "info-box", text: "The survey investigation is mapping the program's systems (main loop, subsystems, what needs what). It runs on the REA lane; when its SYSTEMS.md passes the check, the list appears here for you to edit and approve." }));
+    if (c.status === "awaiting_approval") wrap.append(systemsEditor(c));
+    else if (c.systems.length) wrap.append(pipeline(c));
+    pane.append(wrap);
+  }
+
+  function systemsEditor(c) {
+    if (!state.campaignDraft) state.campaignDraft = c.systems.map(s => ({ name: s.name, scope: s.scope, size: s.size,
+      depends_on: s.depends_on.map(d => (c.systems.find(x => x.slug === d) || { name: d }).name) }));
+    const draft = state.campaignDraft;
+    const box = el("div", { class: "perm-box campaign-editor" }, el("h3", { text: "Systems to rebuild, in order" }),
+      el("p", { class: "muted", text: "The survey's proposal. Reorder, merge, split, drop or add systems (at most 12). A system must come after the ones it needs. Each one is investigated, then built into the engine, in this order." }));
+    const err = el("span", { class: "error-text" });
+    const redraw = () => renderCampaign(c);
+    draft.forEach((s, i) => {
+      const name = el("input", { type: "text", value: s.name, maxlength: "60", placeholder: "name", class: "name" });
+      name.oninput = () => { s.name = name.value; };
+      const scope = el("input", { type: "text", value: s.scope, maxlength: "300", placeholder: "what it covers", class: "grow" });
+      scope.oninput = () => { s.scope = scope.value; };
+      const needs = el("input", { type: "text", value: s.depends_on.join(", "), placeholder: "needs: names of earlier systems, comma-separated", class: "needs", title: "Systems it needs (they must come earlier in the list)" });
+      needs.oninput = () => { s.depends_on = needs.value.split(",").map(x => x.trim()).filter(Boolean); };
+      const size = el("select", {}, ...["small", "medium", "large"].map(z => el("option", { value: z, text: z })));
+      size.value = s.size || "medium";
+      size.onchange = () => { s.size = size.value; };
+      const move = (d) => { const j = i + d; if (j < 0 || j >= draft.length) return; [draft[i], draft[j]] = [draft[j], draft[i]]; redraw(); };
+      box.append(el("div", { class: "sys-row" }, el("span", { class: "muted", text: `${i + 1}.` }), name, scope, needs, size,
+        el("button", { class: "tool-btn", text: "↑", title: "Earlier", onclick: () => move(-1) }),
+        el("button", { class: "tool-btn", text: "↓", title: "Later", onclick: () => move(1) }),
+        el("button", { class: "tool-btn", text: "✕", title: "Drop it", onclick: () => { draft.splice(i, 1); redraw(); } })));
+    });
+    box.append(el("button", { class: "btn", text: "+ Add system", disabled: draft.length >= 12 ? "" : null,
+      onclick: () => { draft.push({ name: "", scope: "", size: "medium", depends_on: [] }); redraw(); } }));
+    const mode = el("select", {}, el("option", { value: "review", text: "Review each spec: a finished spec waits for your OK before its build" }),
+      el("option", { value: "unattended", text: "Unattended: specs that pass their check go straight on to their build" }));
+    const rea = el("input", { type: "checkbox" }); rea.checked = true;
+    const py = el("input", { type: "checkbox" });
+    box.append(el("h3", { text: "How involved to be" }), mode,
+      el("h3", { text: "Allowed while unattended (this campaign only)" }),
+      el("label", { class: "perm" }, rea, document.createTextNode(" rea_run: the investigations' REA commands (static analysis, nothing is run)")),
+      el("label", { class: "perm" }, py, document.createTextNode(" run_python: run the engine's tests after each system, and check the app starts")),
+      el("div", { class: "warn-text small-note", text: "⚠ run_python runs AI-written Python with your Windows user permissions. This is NOT a sandbox. Without it the engine is still written, but ALIAS never claims its tests pass." }));
+    const save = async () => {
+      await api(`/api/campaigns/${c.id}/systems`, { method: "PUT", body: { systems: draft.map(s => ({ name: s.name.trim(), scope: s.scope.trim(), size: s.size, depends_on: s.depends_on })) } });
+    };
+    box.append(el("div", { class: "proj-actions" },
+      el("button", { class: "btn", text: "Save list", onclick: async () => {
+        try { await save(); state.campaignDraft = null; err.className = "muted"; err.textContent = "Saved."; await openCampaign(c.id); }
+        catch (e) { err.className = "error-text"; err.textContent = e.message; } } }),
+      el("button", { class: "btn btn-primary", text: "Approve and start", onclick: async () => {
+        try {
+          await save();
+          const tools = ["rea_run", "run_python"].filter((t, k) => [rea, py][k].checked);
+          await api(`/api/campaigns/${c.id}/approve`, { method: "POST", body: { mode: mode.value, allowed_tools: tools } });
+          state.campaignDraft = null;
+          await loadProjects();
+        } catch (e) { err.className = "error-text"; err.textContent = e.message; } } }), err));
+    return box;
+  }
+
+  function pipeline(c) {
+    const box = el("div", { class: "pipeline" }, el("h3", { text: `Systems (${c.mode === "unattended" ? "unattended" : "you review each spec"})` }));
+    const names = Object.fromEntries(c.systems.map(s => [s.slug, s.name]));
+    const live = ["running", "needs_review", "paused"].includes(c.status);
+    for (const s of c.systems) {
+      const row = el("div", { class: "pipe-row" });
+      row.append(el("div", { class: "pipe-head" }, el("strong", { text: `${s.idx + 1}. ${s.name}` }),
+        el("span", { class: "pstatus " + (STAGE_CLASS[s.stage] || ""), text: STAGE_TEXT[s.stage] || s.stage }),
+        el("span", { class: "muted", text: `  ${s.size}` + (s.depends_on.length ? ` · needs ${s.depends_on.map(d => names[d] || d).join(", ")}` : "") })));
+      if (s.scope) row.append(el("div", { class: "muted", text: s.scope }));
+      const stages = el("div", { class: "pipe-stages" });
+      if (s.investigation) stages.append(el("span", {}, document.createTextNode("Investigation: "),
+        el("a", { href: "#", text: STATUS_TEXT[s.investigation.status] || s.investigation.status, onclick: (e) => { e.preventDefault(); openProject(s.investigation.id); } })));
+      if (s.build) stages.append(el("span", {}, document.createTextNode("  Build: "),
+        el("a", { href: "#", text: (STEP_ICON[s.build.status] || "") + " " + s.build.status + (s.build.attempts ? ` (attempt ${s.build.attempts})` : ""),
+          onclick: (e) => { e.preventDefault(); openProject(c.engine_project_id); } })));
+      if (stages.childNodes.length) row.append(stages);
+      if (s.error && s.stage !== "done") row.append(el("div", { class: s.stage === "skipped" ? "muted" : "error-text", text: s.error }));
+      const acts = el("div", { class: "proj-actions" });
+      if (s.stage === "spec_ready" && c.mode === "review" && !s.spec_approved && live) {
+        acts.append(el("button", { class: "btn btn-primary", text: "Spec looks good: build it", title: "Read its SPEC.md on the investigation first",
+          onclick: () => campaignAction(c, `systems/${s.idx}/approve-spec`) }));
+      } else if (s.stage === "spec_ready" && s.spec_approved) acts.append(el("span", { class: "muted", text: s.idx === 0 || c.systems.filter(x => x.idx < s.idx && x.stage !== "skipped").every(x => x.stage === "done")
+        ? "Spec approved: its build starts as soon as the engine is free." : "Spec approved: it is built after the systems before it." }));
+      if (live && !["done", "skipped"].includes(s.stage)) acts.append(el("button", { class: "btn", text: "Skip", onclick: async () => {
+        const deps = s.dependents.filter(n => { const x = c.systems.find(y => y.name === n); return x && x.stage !== "skipped"; });
+        const ok = await confirmDialog({ title: `Skip "${s.name}"?`, confirm: deps.length ? "Skip them all" : "Skip it",
+          lines: deps.length ? [`These need it and are skipped too: ${deps.join(", ")}.`, "Its unfinished work is moved aside (skipped/ in the engine) so it can't break later tests."]
+            : ["Its unfinished work is moved aside (skipped/ in the engine) so it can't break later tests."] });
+        if (ok) campaignAction(c, `systems/${s.idx}/skip`, { cascade: deps.length > 0 });
+      } }));
+      if (acts.childNodes.length) row.append(acts);
+      box.append(row);
+    }
+    return box;
+  }
+
+  function openBuildDialog(p) {
+    const f = $("#build-form");
+    f.reset();
+    f.dataset.source = p.id;
+    $("#build-error").textContent = "";
+    $("#build-source").textContent = `From: ${p.name}`;
+    f.elements.systems.value = p.systems || "";
+    f.elements.what.value = p.systems ? `An editor for my own game's ${p.systems}, saving to its own JSON format` : "";
+    $("#build-dialog").showModal();
+  }
+
+  async function createBuild(ev) {
+    ev.preventDefault();
+    const f = $("#build-form");
+    const what = f.elements.what.value.trim();
+    if (what.length < 3) { $("#build-error").textContent = "Say what to build."; return; }
+    $("#build-create").disabled = true;
+    try {
+      const p = await api(`/api/projects/${f.dataset.source}/build`, { method: "POST", body: {
+        what, app_type: f.elements.app_type.value, systems: f.elements.systems.value.trim() } });
+      $("#build-dialog").close();
+      await loadProjects();
+      openProject(p.id);
+    } catch (e) { $("#build-error").textContent = e.message; }
+    finally { $("#build-create").disabled = false; }
   }
 
   // The planner's questions (status 'clarifying'). Answers can also be typed in the project chat.
@@ -1543,7 +1947,8 @@
   // ------------------------------------------------------------------ reverse engineering (REA lane, SPEC §6g)
   const ENGINE_TEXT = { ghidra: "Ghidra: native EXE/DLL, ROMs, firmware", jadx: "JADX: Android APKs" };
 
-  function openProjectById(id) { state.projectId = id; state.planDirty = false; showView("projects"); }
+  function openProjectById(id) { state.projectId = id; state.campaignId = null; state.planDirty = false; showView("projects"); }
+  function openCampaignById(id) { state.campaignId = id; state.projectId = null; state.campaignDraft = null; showView("projects"); }
 
   async function loadRea(refresh) {
     const page = $("#rea-page");
@@ -1624,7 +2029,7 @@
     for (const p of items) {
       card.append(el("button", { class: "lib-item", onclick: () => openProjectById(p.id) },
         el("span", { text: p.name }),
-        el("span", { class: "lpath" }, el("span", { class: "pstatus " + p.status, text: STATUS_TEXT[p.status] || p.status }),
+        el("span", { class: "lpath" }, el("span", { class: "pstatus " + p.status, text: projectStatusText(p) }),
           document.createTextNode(p.step_count ? `  ${p.done_count}/${p.step_count} steps` : ""))));
     }
     return card;
@@ -1689,6 +2094,24 @@
     f.dataset.target = t.id;
     $("#inv-error").textContent = "";
     $("#inv-target").textContent = `Target: ${t.name} (${t.path})`;
+    const purposeChanged = () => {
+      const purpose = f.elements.purpose.value, rebuild = purpose === "rebuild", campaign = purpose === "campaign";
+      $("#inv-systems-row").hidden = !(rebuild || campaign);
+      $("#inv-systems-label").textContent = campaign ? "Leave out (optional)" : "Parts to rebuild";
+      f.elements.systems.placeholder = campaign ? "e.g. music and link cable" : "e.g. maps and wild encounters";
+      f.elements.workflow.closest("label").style.display = campaign ? "none" : "";     // a label's CSS display beats [hidden]
+      $("#inv-create").textContent = campaign ? "Start the survey" : "Create and plan";
+      f.elements.question.placeholder = campaign ? "What should it end in? e.g. My own monster-catching RPG engine"
+        : rebuild ? "e.g. How are maps and wild-encounter areas stored and used, so I can build my own editor for them?"
+        : "e.g. What does it check before starting Python, and what does it start?";
+      $("#inv-note").textContent = campaign
+        ? "A survey investigation maps the program's systems first (it starts right away). You then edit and approve the list; after that ALIAS investigates and builds one system at a time into one engine of your own, from specs only. It ships no content from the program."
+        : rebuild
+        ? "ALIAS drafts a plan first; nothing runs until you approve it. It ends in SPEC.md, a rebuild spec with cited data layouts and real examples (never decompiled code), and a report. Then use Build from this to have ALIAS write your own app from the spec."
+        : "ALIAS drafts a plan first; nothing runs until you approve it. The result is a report where every finding cites REA evidence.";
+    };
+    f.elements.purpose.onchange = purposeChanged;
+    purposeChanged();
     $("#inv-dialog").showModal();
     const select = f.elements.workflow;
     if (select.options.length <= 1) {
@@ -1706,10 +2129,23 @@
     const f = $("#inv-form");
     const question = f.elements.question.value.trim();
     if (!question) { $("#inv-error").textContent = "Write the question the investigation should answer."; return; }
+    const purpose = f.elements.purpose.value, systems = f.elements.systems.value.trim();
+    if (purpose === "rebuild" && !systems) { $("#inv-error").textContent = "Name the parts to rebuild, e.g. maps and wild encounters."; return; }
     $("#inv-create").disabled = true;
+    if (purpose === "campaign") {
+      try {
+        const c = await api("/api/campaigns", { method: "POST", body: {
+          target_id: f.dataset.target, goal: question, name: f.elements.name.value.trim(), leave_out: systems } });
+        $("#inv-dialog").close();
+        openCampaignById(c.id);
+      } catch (e) { $("#inv-error").textContent = e.message; }
+      finally { $("#inv-create").disabled = false; }
+      return;
+    }
     try {
       const p = await api("/api/rea/investigations", { method: "POST", body: {
-        target_id: f.dataset.target, question, workflow: f.elements.workflow.value, name: f.elements.name.value.trim() } });
+        target_id: f.dataset.target, question, workflow: f.elements.workflow.value, name: f.elements.name.value.trim(),
+        purpose, systems: purpose === "rebuild" ? systems : "" } });
       $("#inv-dialog").close();
       openProjectById(p.id);
     } catch (e) { $("#inv-error").textContent = e.message; }
@@ -1746,10 +2182,12 @@
 
   // ------------------------------------------------------------------ map
   const TYPE_NAMES = { project: "Project", step: "Project step", conversation: "Chat", note: "Note",
-    transcript: "Chat transcript", artifact: "File", rea_target: "REA target" };
+    transcript: "Chat transcript", artifact: "File", rea_target: "REA target", campaign: "Rebuild campaign" };
   const EDGE_NAMES = { recalled: "recalled", read: "read", wrote: "wrote", produced: "produced",
     links_to: "links to", captured_as: "saved as transcript", has_step: "has step", has_chat: "has chat",
-    blocks: "must finish before", investigates: "investigates" };
+    blocks: "must finish before", investigates: "investigates", campaign_of: "campaign", survey: "survey",
+    engine: "engine", investigates_system: "investigates a system", built_from: "built from", answers: "answers",
+    amends_spec: "adds to the spec of" };
 
   function ensureGraph() {
     if (state.graph) return state.graph;
@@ -1815,6 +2253,7 @@
     else if (n.type === "project") { state.projectId = n.ref; showView("projects"); }
     else if (n.type === "step") { state.projectId = n.project; showView("projects"); }
     else if (n.type === "rea_target") showView("rea");
+    else if (n.type === "campaign") openCampaignById(n.ref);
     else if (n.type === "artifact") { try { viewText(await api(`/api/artifacts/${n.ref}`)); } catch (e) { alert(e.message); } }
   }
 
@@ -2529,6 +2968,16 @@
     $("#target-running").onclick = showRunningPrograms;
     $("#target-save").onclick = saveTarget;
     $("#inv-create").onclick = createInvestigation;
+    $("#build-create").onclick = createBuild;
+    document.addEventListener("visibilitychange", () => scheduleMonitor(100));
+    // F5 / Ctrl+R reload the page (the app window has no browser menu): picks up a new app.js without a restart.
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "r")) {
+        e.preventDefault();
+        location.reload();
+      }
+    });
+    scheduleMonitor(500);
     let filesTimer = null;
     $("#files-search").addEventListener("input", () => { clearTimeout(filesTimer); filesTimer = setTimeout(loadFiles, 250); });
     $("#files-kind").onchange = loadFiles;

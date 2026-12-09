@@ -171,6 +171,58 @@ def normalize_error(data: Any, stderr: str, exit_code: int | None) -> dict[str, 
             "category": "", "failure_kind": "", "retry": "", "remediation": "See logs/worker_latest.log."}
 
 
+GHIDRA_MIN_JAVA = 25                      # Ghidra 12.x refuses older JDKs ("needs a 64-bit full JDK 25 or newer")
+
+
+def _program_files_roots() -> list[Path]:
+    roots = []
+    for var in ("ProgramFiles", "ProgramW6432"):
+        base = os.environ.get(var)
+        if base:
+            roots += [Path(base) / v for v in ("Java", "Eclipse Adoptium", "Microsoft", "Zulu", "Amazon Corretto",
+                                               "BellSoft", "Semeru")]
+    roots.append(Path.home() / ".jdks")
+    return list(dict.fromkeys(roots))
+
+
+def java_major(home: Path) -> int | None:
+    """The major version of the JDK at ``home`` (from its ``release`` file), or None if it isn't one."""
+    exe = home / "bin" / ("java.exe" if os.name == "nt" else "java")
+    try:
+        if not exe.is_file():
+            return None
+        text = (home / "release").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r'^JAVA_VERSION="?(\d+)(?:\.(\d+))?', text, re.M)
+    if not m:
+        return None
+    major = int(m.group(1))
+    return int(m.group(2) or 0) if major == 1 else major          # "1.8.0_481" is Java 8
+
+
+def find_java_home(current: str, roots: list[Path], minimum: int = GHIDRA_MIN_JAVA) -> Path | None:
+    """The JDK REA's Ghidra should use: JAVA_HOME if it is new enough, else the newest one found in ``roots``.
+
+    Only REA's own environment gets it; the system JAVA_HOME is left as it is.
+    """
+    if current.strip():
+        home = Path(current.strip().strip('"'))
+        if (java_major(home) or 0) >= minimum:
+            return home
+    found = []
+    for root in roots:
+        try:
+            children = [c for c in root.iterdir() if c.is_dir()]
+        except OSError:
+            continue
+        for c in children:
+            major = java_major(c)
+            if major and major >= minimum:
+                found.append((major, c.name, c))
+    return max(found)[2] if found else None
+
+
 class Rea:
     """ALIAS's REA service: install/engine status, bounded runs, the catalogue, targets, Evidence."""
 
@@ -182,6 +234,7 @@ class Rea:
         self._command = command                  # tests: a fake REA, e.g. [python, fake_rea.py]
         self.engines_dir = Path(engines_dir)
         self.session_log = session_log
+        self.java_roots: list[Path] = [self.engines_dir, *_program_files_roots()]   # where to look for a JDK 25+
         self._lock = threading.Lock()
         self._catalog: list[dict[str, Any]] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}
@@ -199,8 +252,8 @@ class Rea:
         session.engines = self._engine_key()
         return session
 
-    def _engine_key(self) -> tuple[str, str]:
-        return str(self.ghidra_dir() or ""), str(self.jadx_jar() or "")
+    def _engine_key(self) -> tuple[str, str, str]:
+        return str(self.ghidra_dir() or ""), str(self.jadx_jar() or ""), str(self.java_home() or "")
 
     # ------------------------------------------------------------ install and engines
     def base_command(self) -> list[str] | None:
@@ -247,11 +300,20 @@ class Rea:
         candidates = [Path(configured)] if configured else sorted((self.engines_dir / "jadx").glob("jadx-headless-mcp-*.jar"))
         return next((c for c in candidates if c.is_file()), None)
 
+    def java_home(self) -> Path | None:
+        """A JDK new enough for Ghidra (``GHIDRA_MIN_JAVA``): JAVA_HOME if it qualifies, else the newest found."""
+        return find_java_home(os.environ.get("JAVA_HOME", ""), self.java_roots)
+
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k not in ("GHIDRA_INSTALL_DIR", "REA_JADX_MCP_JAR")}
         ghidra, jadx = self.ghidra_dir(), self.jadx_jar()
         if ghidra:
             env["GHIDRA_INSTALL_DIR"] = str(ghidra)
+            java = self.java_home()
+            if java:            # REA's process only: an older JDK in the system JAVA_HOME stops Ghidra from starting
+                env["JAVA_HOME"] = str(java)
+                path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
+                env[path_key] = str(java / "bin") + os.pathsep + env.get(path_key, "")
         if jadx:
             env["REA_JADX_MCP_JAR"] = str(jadx)
         env["REA_CLI_RETAINED_EVIDENCE_BYTES"] = "0"       # ALIAS keeps Evidence itself, in the workspace
@@ -320,7 +382,10 @@ class Rea:
         ok, version = self.installed()
         status: dict[str, Any] = {"installed": ok, "version": version, "pinned": REA_VERSION,
                                   "ghidra": str(self.ghidra_dir() or ""), "jadx": str(self.jadx_jar() or ""),
-                                  "java": shutil.which("java") or "", "engines": {}, "problems": []}
+                                  "java": str(self.java_home() or ""), "engines": {}, "problems": []}
+        if status["ghidra"] and not status["java"]:
+            status["problems"].append(f"Ghidra needs a 64-bit JDK {GHIDRA_MIN_JAVA} or newer; none was found "
+                                      "(JAVA_HOME or Program Files).")
         if ok:
             call = self.call("doctor", timeout_s=120)
             report = call.data if isinstance(call.data, dict) else {}
@@ -737,6 +802,48 @@ def raw_load_options(path: Path) -> dict[str, str] | None:
     return None
 
 
+GBA_REGIONS = {"E": "USA/English", "P": "Europe", "J": "Japan", "D": "Germany", "F": "France", "I": "Italy",
+               "S": "Spain", "K": "Korea"}
+
+
+def gba_header(path: Path) -> dict[str, Any] | None:
+    """A GBA cartridge header read directly, or None if the file isn't one.
+
+    REA's inspect-artifact can't read headerless images (live: "unsupported binary format" on a raw .gba), so
+    ALIAS reads the 192-byte header itself: no analysis is started."""
+    if raw_load_options(path) is None:
+        return None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(0xC0)
+    except OSError:
+        return None
+    word = int.from_bytes(head[0:4], "little")
+    entry = None
+    if word >> 24 == 0xEA:                                   # ARM "B" (always): the jump to the start code
+        offset = word & 0xFFFFFF
+        if offset & 0x800000:
+            offset -= 1 << 24
+        entry = 0x08000000 + 8 + offset * 4
+    game_code = head[0xAC:0xB0].decode("ascii", "replace")
+    expected = (-sum(head[0xA0:0xBD]) - 0x19) & 0xFF
+    return {
+        "title": head[0xA0:0xAC].rstrip(b"\0").decode("ascii", "replace"),
+        "game_code": game_code,
+        "region": GBA_REGIONS.get(game_code[3:4], "unknown"),
+        "maker_code": head[0xB0:0xB2].decode("ascii", "replace"),
+        "version": head[0xBC],
+        "header_checksum": f"0x{head[0xBD]:02X}",
+        "header_checksum_ok": head[0xBD] == expected,
+        "nintendo_logo_present": True,
+        "rom_size_bytes": path.stat().st_size,
+        "mapped_at": "0x08000000",
+        "first_instruction": f"0x{word:08X}",
+        "start_code_address": f"0x{entry:08X}" if entry is not None else None,
+        "load_options": dict(GBA_LOAD),
+    }
+
+
 def extracted_images(workspace: Path, limit: int = 4) -> list[str]:
     """Workspace paths of headerless images ALIAS recognizes (GBA ROMs), one per distinct content."""
     seen: set[str] = set()
@@ -867,10 +974,16 @@ def json_search(value: Any, needle: str, limit: int = 30) -> list[dict[str, Any]
     return hits
 
 
-def workspace_evidence_ids(workspace: Path) -> set[str]:
+def _spaces(workspace) -> list[Path]:
+    """One workspace or several (an investigation plus the gap investigations that answered its questions)."""
+    return [Path(w) for w in workspace] if isinstance(workspace, (list, tuple)) else [Path(workspace)]
+
+
+def workspace_evidence_ids(workspace) -> set[str]:
     ids: set[str] = set()
-    folder = workspace / EVIDENCE_DIR
-    if folder.is_dir():
+    for folder in (w / EVIDENCE_DIR for w in _spaces(workspace)):
+        if not folder.is_dir():
+            continue
         for f in folder.glob("*.json"):
             try:
                 ids |= evidence_ids(f.read_text(encoding="utf-8", errors="replace"))
@@ -899,3 +1012,255 @@ def check_report(text: str, workspace: Path) -> list[str]:
         problems.append("REPORT.md cites no Evidence ids (ev_...). Every finding must cite the Evidence it rests on; "
                         "if REA could not analyze the target, say BLOCKED and why.")
     return problems
+
+
+# ---------------------------------------------------------------- rebuild spec (SPEC §6h)
+SPEC_FILE = "SPEC.md"
+# (heading words that count, the name used in messages)
+SPEC_SECTIONS = ((("scope",), "Scope"), (("behaviour", "behavior"), "Behaviour"), (("format",), "Data formats"),
+                 (("algorithm", "logic"), "Algorithms"), (("constant",), "Constants"),
+                 (("acceptance", "example"), "Acceptance examples"), (("unknown",), "Unknowns"))
+MIN_EXAMPLES = 3
+# Names Ghidra makes up for things that have no name: in a code block they mean copied decompiler output.
+GHIDRA_NAMES = re.compile(r"\b(?:FUN|DAT|LAB|PTR|SUB|UNK|thunk_FUN|switchD|caseD)_[0-9a-fA-F]{4,}\b|\bundefined[1248]?\b"
+                          r"|\b(?:in|unaff|extraout)_[A-Za-z0-9]+\b|\b[a-z]Var\d+\b|\bpu[a-z]?Var\d+\b")
+CODE_FENCE = re.compile(r"(?ms)^\s*(```|~~~)[^\n]*\n(.*?)^\s*\1\s*$")
+
+
+def _sections(text: str) -> list[tuple[str, str]]:
+    """(heading text, body) for each ## / ### heading, in order."""
+    out = []
+    marks = list(re.finditer(r"(?m)^(#{1,4})\s+(.+?)\s*$", text))
+    for i, m in enumerate(marks):
+        end = len(text)
+        for later in marks[i + 1:]:
+            if len(later.group(1)) <= len(m.group(1)):
+                end = later.start()
+                break
+        out.append((m.group(2).strip("# ").lower(), text[m.end():end]))
+    return out
+
+
+def _examples(body: str) -> list[str]:
+    """The items of an acceptance-examples section: list items or ### sub-headings, each with what follows."""
+    items: list[str] = []
+    for line in body.splitlines():
+        if re.match(r"^\s{0,3}(?:[-*+]|\d+[.)]|#{3,6})\s+\S", line):
+            items.append(line)
+        elif items:
+            items[-1] += "\n" + line
+    return items
+
+
+def _pseudocode_lines(workspace) -> set[str]:
+    """Normalized code lines of the decompiler output saved as Evidence (to spot copies in a spec)."""
+    lines: set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str) and "\n" in v and (";" in v or "{" in v):
+            for raw in v.splitlines():
+                norm = " ".join(raw.split())
+                if len(norm) >= 16:
+                    lines.add(norm)
+    for f in (f for w in _spaces(workspace) if (w / EVIDENCE_DIR).is_dir() for f in (w / EVIDENCE_DIR).glob("*.json")):
+        try:
+            if f.stat().st_size > 8 * 1024 * 1024:
+                continue
+            walk(json.loads(f.read_text(encoding="utf-8", errors="replace")))
+        except (OSError, ValueError):
+            continue
+    return lines
+
+
+# ---------------------------------------------------------------- quoted bytes (findings, spec, report)
+# A byte quote is 4+ two-digit hex bytes separated by single spaces ("58 8A 2D 08"); "|", "/" or wider gaps
+# end a quote. An address right before it ("0x0834F214: 58 8B ...", "@0x... ", "0x...→") anchors it.
+BYTE_QUOTE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}(?: [0-9A-Fa-f]{2}){3,}(?![0-9A-Za-z])")
+QUOTE_ANCHOR = re.compile(r"(0x[0-9A-Fa-f]{6,8})\)?\s*(?::|=|→|->)?\s*$")
+CITED_FILE = re.compile(r"\b(\d{3})-[\w.-]*?\.json\b|\bEvidence\s+(\d{3})\b")
+CITED_ID = re.compile(r"\bev_([0-9a-f]{4,64})", re.I)
+HEX_TEXT = re.compile(r"^[0-9a-fA-F]{8,}$")
+MAX_BYTE_PROBLEMS = 4
+
+
+@dataclass
+class _EvidenceBytes:
+    name: str
+    ids: set[str]
+    hex: list[str]                        # every hex string in the file, spaces removed, lower case
+    reads: list[tuple[int, str]]          # read-bytes results: (start address, hex)
+
+
+def _evidence_bytes(workspace) -> list[_EvidenceBytes]:
+    out = []
+    files = sorted(f for w in _spaces(workspace) if (w / EVIDENCE_DIR).is_dir() for f in (w / EVIDENCE_DIR).glob("*.json"))
+    for f in files:
+        try:
+            if f.stat().st_size > 8 * 1024 * 1024:
+                continue
+            data = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        hexes: list[str] = []
+
+        def walk(v):
+            if isinstance(v, dict):
+                for x in v.values():
+                    walk(x)
+            elif isinstance(v, list):
+                if v and len(v) >= 4 and all(isinstance(x, int) and 0 <= x <= 255 for x in v):
+                    hexes.append(bytes(v).hex())
+                else:
+                    for x in v:
+                        walk(x)
+            elif isinstance(v, str):
+                compact = v.replace(" ", "")
+                if HEX_TEXT.match(compact) and len(compact) % 2 == 0:
+                    hexes.append(compact.lower())
+        walk(data)
+        reads = []
+        result = data.get("normalized_result") if isinstance(data, dict) else None
+        if isinstance(result, dict) and isinstance(result.get("bytes_hex"), str):
+            try:
+                reads.append((int(str(result.get("address")), 16), result["bytes_hex"].replace(" ", "").lower()))
+            except ValueError:
+                pass
+        out.append(_EvidenceBytes(f.name, evidence_ids(json.dumps(data)) if isinstance(data, dict) else set(), hexes, reads))
+    return out
+
+
+def _spaced(hexstr: str, n: int = 16) -> str:
+    return " ".join(hexstr[i:i + 2] for i in range(0, min(len(hexstr), n * 2), 2)).upper()
+
+
+def check_quoted_bytes(text: str, workspace, label: str = "The file") -> list[str]:
+    """Bytes a findings file quotes must be in the Evidence it cites (and at the address it gives).
+
+    Per paragraph: a quote must appear in one of the Evidence files the paragraph cites (by file name,
+    "Evidence 077" or ev_ id), or in any saved Evidence if the paragraph cites none. A quote right after an
+    address must match what a read-bytes Evidence holds at that address. Returns problems; [] passes.
+    """
+    evidence = _evidence_bytes(workspace)
+    if not evidence:
+        return []
+    problems: list[str] = []
+    for para in re.split(r"\n\s*\n", text):
+        quotes = list(BYTE_QUOTE.finditer(para))
+        if not quotes:
+            continue
+        numbers = {a or b for a, b in CITED_FILE.findall(para)}
+        prefixes = [p.lower() for p in CITED_ID.findall(para)]
+        cited = [e for e in evidence if e.name[:3] in numbers
+                 or any(i.lower().startswith("ev_" + p) for p in prefixes for i in e.ids)]
+        for m in quotes:
+            quote = m.group(0).replace(" ", "").lower()
+            shown = m.group(0).upper()
+            line_start = para.rfind("\n", 0, m.start()) + 1
+            anchor = QUOTE_ANCHOR.search(para[line_start:m.start()].replace("`", "").rstrip("( "))
+            if anchor:
+                addr = int(anchor.group(1), 16)
+                covering = [(e, start, h) for e in evidence for start, h in e.reads
+                            if start <= addr and (addr - start + len(quote) // 2) * 2 <= len(h)]
+                if covering:
+                    if not any(h[(addr - start) * 2:(addr - start) * 2 + len(quote)] == quote for _, start, h in covering):
+                        e, start, h = covering[0]
+                        actual = h[(addr - start) * 2:(addr - start) * 2 + len(quote)]
+                        problems.append(f"{label} says the bytes at {anchor.group(1)} are {shown}, but {e.name} "
+                                        f"holds {_spaced(actual)} there. Quote bytes exactly as the Evidence shows them.")
+                    continue
+            if cited:
+                if any(quote in h for e in cited for h in e.hex):
+                    continue
+                elsewhere = [e.name for e in evidence if e not in cited and any(quote in h for h in e.hex)]
+                names = ", ".join(e.name for e in cited[:3])
+                first = next((h for e in cited for h in e.hex if len(h) >= 16 and e.reads), "")
+                hint = (f" They are in {', '.join(elsewhere[:2])}: cite that file, and check you didn't mix up "
+                        "two reads." if elsewhere else
+                        f" {cited[0].name} starts {_spaced(first)}." if first else "")
+                problems.append(f"{label} quotes {shown} next to {names}, but those bytes are not in it.{hint}")
+            elif not any(quote in h for e in evidence for h in e.hex):
+                problems.append(f"{label} quotes {shown}, but those bytes are in no saved Evidence. "
+                                "Quote bytes only from read-bytes Evidence, and cite the file.")
+            if len(problems) >= MAX_BYTE_PROBLEMS:
+                return problems + ["(more quoted bytes may be wrong; re-check every quote against its Evidence)"]
+    return problems
+
+
+def check_spec(text: str, workspace) -> list[str]:
+    """The rebuild-spec gate (SPEC §6h.1). Returns problems; [] means it passes.
+
+    The spec is what a separate build project writes a new app from, so it must describe behaviour and data
+    with Evidence and must not carry decompiled code across."""
+    problems = []
+    sections = _sections(text)
+    for words, name in SPEC_SECTIONS:
+        if not any(any(w in head for w in words) for head, _ in sections):
+            problems.append(f"SPEC.md has no '{name}' section")
+    cited = evidence_ids(text)
+    unknown = sorted(cited - workspace_evidence_ids(workspace))
+    if unknown:
+        problems.append("SPEC.md cites Evidence that ALIAS never saved: " + ", ".join(i[:20] + "..." for i in unknown[:5]))
+    formats = "\n".join(body for head, body in sections if "format" in head)
+    if formats.strip() and not evidence_ids(formats):
+        problems.append("The Data formats section cites no Evidence (ev_...): each layout must cite what shows it")
+    examples = [e for head, body in sections if any(w in head for w in ("acceptance", "example")) for e in _examples(body)]
+    backed = [e for e in examples if evidence_ids(e)]
+    if len(backed) < MIN_EXAMPLES:
+        problems.append(f"SPEC.md needs at least {MIN_EXAMPLES} acceptance examples (real input and the expected output), "
+                        f"each citing its Evidence; found {len(backed)}")
+    return problems + _code_problems(text, workspace, "SPEC.md")
+
+
+def _code_problems(text: str, workspace, label: str) -> list[str]:
+    """Decompiled code carried across: Ghidra names in code blocks, or 3+ lines copied from saved pseudocode."""
+    problems = []
+    blocks = [m.group(2) for m in CODE_FENCE.finditer(text)]
+    named = sorted({n for b in blocks for n in GHIDRA_NAMES.findall(b)})
+    if named:
+        problems.append(f"{label} has decompiled code in a code block (Ghidra names: " + ", ".join(named[:5]) +
+                        "). Describe the logic in your own words or your own short pseudocode with meaningful names")
+    if blocks:
+        seen = _pseudocode_lines(workspace)
+        copied = [ln for b in blocks for ln in (" ".join(r.split()) for r in b.splitlines()) if ln in seen]
+        if len(copied) >= 3:
+            problems.append(f"{label} copies {len(copied)} lines of decompiler output from the Evidence. "
+                            "Describe the logic in your own words instead")
+    return problems
+
+
+# ---------------------------------------------------------------- spec gaps (SPEC §6h.4)
+ADDENDUM_FILE = "ADDENDUM.md"
+ADDENDUM_RULES = """ADDENDUM.md answers ONE question a build project asked about the rebuild spec. It is appended to SPEC.md, so the same rules hold: no decompiled code, every fact cites the ev_... ids that show it. Sections (## headings):
+- Answer: the facts, written as spec text (data layout with offsets, sizes and encodings; or the behaviour or algorithm in your own words), each citing its ev_... ids.
+- Acceptance examples: if the answer is a data format, at least one real instance as a list item: the hex bytes exactly as a read-bytes Evidence holds them, what they decode to, and the ev_... id.
+- Unknowns: what the Evidence doesn't show.
+If REA can't answer the question, write the Answer section as 'Not found.' plus what you tried, cite nothing there, and fill in Unknowns."""
+
+
+def addendum_answered(text: str) -> bool:
+    """Whether an addendum's Answer section cites Evidence (else REA could not answer the question)."""
+    return any(evidence_ids(body) for head, body in _sections(text) if "answer" in head)
+
+
+def check_addendum(text: str, workspace) -> list[str]:
+    """The gate for a gap investigation's ADDENDUM.md. Returns problems; [] means it passes."""
+    problems = []
+    if not any("answer" in head for head, _ in _sections(text)):
+        problems.append("ADDENDUM.md has no 'Answer' section")
+    unknown = sorted(evidence_ids(text) - workspace_evidence_ids(workspace))
+    if unknown:
+        problems.append("ADDENDUM.md cites Evidence that ALIAS never saved: " + ", ".join(i[:20] + "..." for i in unknown[:5]))
+    return problems + _code_problems(text, workspace, "ADDENDUM.md")
+
+
+def merge_addendum(spec: str, addendum: str, n: int, question: str, note: str) -> str:
+    """SPEC.md with a gap's answer appended as '## Addendum n: question' (its ## sections become ###)."""
+    body = re.sub(r"\A\s*#\s[^\n]*\n?", "", addendum)                 # its own title, if any
+    body = re.sub(r"(?m)^(#{2,5})(\s)", lambda m: "#" + m.group(1) + m.group(2), body).strip()
+    return f"{spec.rstrip()}\n\n## Addendum {n}: {question}\n\n_{note}_\n\n{body}\n"

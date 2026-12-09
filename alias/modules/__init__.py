@@ -97,6 +97,9 @@ class ToolContext:
     workspace: Path
     project_id: str | None = None
     module_settings: dict[str, Any] = field(default_factory=dict)
+    # The modules this run may use (a project's own scope, e.g. a rebuild without REA but with Python);
+    # None = the modules enabled on the Modules page.
+    modules: list[str] | None = None
 
     def register(self, path: Path) -> dict[str, Any]:
         """Register a produced file as an artifact owned by this conversation/job."""
@@ -213,6 +216,12 @@ class ModuleRegistry:
     def active_modules(self) -> list[str]:
         return [mid for mid in self.manifests if self.is_enabled(mid) and self.health(mid)[0]]
 
+    def scoped(self, include: list[str] | tuple[str, ...] = (), exclude: list[str] | tuple[str, ...] = ()) -> list[str]:
+        """Healthy modules for one project: the enabled ones plus ``include`` (turned on for this project
+        only), minus ``exclude``."""
+        return [mid for mid in self.manifests if (self.is_enabled(mid) or mid in include) and mid not in exclude
+                and self.health(mid)[0]]
+
     def tools(self, modules: list[str] | None = None) -> list[dict[str, Any]]:
         out = []
         for mid in modules if modules is not None else self.active_modules():
@@ -249,7 +258,11 @@ class ModuleRegistry:
         if not mid:
             return Result.failure("tool.unknown", f"There is no tool named '{name}'.",
                                   "Use only the tools listed in this request.")
-        if not self.is_enabled(mid):
+        if base.modules is not None:
+            if mid not in base.modules:
+                return Result.failure("tool.unavailable", f"'{name}' is not available in this project.",
+                                      "Use only the tools listed in this request.")
+        elif not self.is_enabled(mid):
             return Result.failure("module.disabled", f"The '{mid}' module is turned off.",
                                   "Tell the user they can enable it on the Modules page.")
         ok, why = self.health(mid)

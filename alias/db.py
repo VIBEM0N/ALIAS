@@ -180,6 +180,70 @@ MIGRATIONS: list[str] = [
     ALTER TABLE conversations ADD COLUMN archived_at REAL;
     ALTER TABLE projects ADD COLUMN archived_at REAL
     """,
+    # 7: rebuild hand-off (SPEC §6h): an investigation's purpose, and the build made from one
+    """
+    ALTER TABLE projects ADD COLUMN purpose TEXT NOT NULL DEFAULT '';
+    ALTER TABLE projects ADD COLUMN systems TEXT NOT NULL DEFAULT '';
+    ALTER TABLE projects ADD COLUMN source_project_id TEXT;
+    ALTER TABLE projects ADD COLUMN app_type TEXT NOT NULL DEFAULT ''
+    """,
+    # 8: spec gaps (SPEC §6h.4): a build's questions about its spec, answered by a small REA investigation
+    """
+    CREATE TABLE spec_gaps (
+        id TEXT PRIMARY KEY,
+        build_project_id TEXT NOT NULL,
+        source_project_id TEXT,
+        step_id TEXT,
+        n INTEGER NOT NULL,
+        question TEXT NOT NULL,
+        needed_for TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        gap_project_id TEXT,
+        error TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    CREATE INDEX spec_gaps_build ON spec_gaps(build_project_id);
+    CREATE INDEX spec_gaps_gap ON spec_gaps(gap_project_id)
+    """,
+    # 9: rebuild campaigns (SPEC §6i): many systems, one engine
+    """
+    CREATE TABLE campaigns (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'review',
+        allowed_tools TEXT NOT NULL DEFAULT '[]',
+        leave_out TEXT NOT NULL DEFAULT '',
+        survey_project_id TEXT,
+        engine_project_id TEXT,
+        assembly_step_id TEXT,
+        error TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL,
+        approved_at REAL,
+        updated_at REAL NOT NULL
+    );
+    CREATE TABLE campaign_systems (
+        id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL,
+        idx INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT '',
+        depends_on TEXT NOT NULL DEFAULT '[]',
+        size TEXT NOT NULL DEFAULT 'medium',
+        investigation_project_id TEXT,
+        build_step_id TEXT,
+        spec_approved INTEGER NOT NULL DEFAULT 0,
+        stage TEXT NOT NULL DEFAULT 'waiting',
+        error TEXT NOT NULL DEFAULT '',
+        updated_at REAL NOT NULL
+    );
+    CREATE INDEX campaign_systems_c ON campaign_systems(campaign_id, idx);
+    ALTER TABLE projects ADD COLUMN campaign_id TEXT
+    """,
 ]
 
 

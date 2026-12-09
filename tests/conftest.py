@@ -178,6 +178,7 @@ def fake_rea(store, tmp_path, settings_box, monkeypatch):
     monkeypatch.setenv("FAKE_REA_LOG", str(log))
     rea = Rea(store, tmp_path, lambda: settings_box["settings"], command=[sys.executable, "-I", str(FAKE_REA)],
               engines_dir=tmp_path / "engines", session_log=tmp_path / "rea_session.log")
+    rea.java_roots = [rea.engines_dir]         # never this PC's real JDKs
     rea.calls = lambda: [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     yield rea
     rea.sessions.close()                       # the fake MCP session process, if a test started one

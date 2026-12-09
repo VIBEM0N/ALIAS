@@ -274,7 +274,7 @@ class Agent:
         model is told to save its work and answer; ``wrap_up`` adds what that means here (e.g. the files due).
         Yields UI events; returns a LoopOutcome (use ``outcome = yield from agent.loop(...)``).
         """
-        active = self.registry.active_modules()
+        active = ctx.modules if ctx.modules is not None else self.registry.active_modules()
         tools = self.registry.tools(active)
         out = LoopOutcome()
         content_parts: list[str] = []

@@ -184,6 +184,13 @@ class MapBuilder:
             lane = self.store.rows("SELECT lane FROM projects WHERE id=?", (nid,))[0]["lane"]
             what = "investigation" if lane == "rea" else "project"
             return {**base, "label": r[0]["name"], "detail": f"{what} ({r[0]['status']})"}
+        if ntype == "campaign":
+            r = self.store.rows("SELECT name, status FROM campaigns WHERE id=?", (nid,))
+            if not r:
+                return None
+            if r[0]["status"] == "needs_review":
+                base["flags"].append("failed")
+            return {**base, "label": r[0]["name"], "detail": f"rebuild campaign ({r[0]['status']})"}
         if ntype == "rea_target":
             r = self.store.rows("SELECT name, path, kind FROM rea_targets WHERE id=?", (nid,))
             return {**base, "label": r[0]["name"], "detail": f"REA target ({r[0]['kind']}): {r[0]['path']}"} if r else None

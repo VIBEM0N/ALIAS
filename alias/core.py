@@ -15,6 +15,7 @@ from alias.embeddings import Embedder
 from alias.hardware import Hardware
 from alias.llm import ModelClient
 from alias.modules import ModuleRegistry, Services
+from alias.campaigns import Campaigns
 from alias.projects import Projects
 from alias.rea import Rea
 from alias.runtime import Runtime
@@ -35,6 +36,7 @@ class Core:
     projects: Projects
     runtime: Runtime
     rea: Rea
+    campaigns: Campaigns | None = None
 
 
 def build_core(store: Store, data_root: Path, get_settings: Callable[[], Settings],
@@ -52,4 +54,4 @@ def build_core(store: Store, data_root: Path, get_settings: Callable[[], Setting
     agent = Agent(store, registry, artifacts, brain, get_settings, client_factory, runtime)
     projects = Projects(store, agent, get_settings, client_factory, rea=rea)
     return Core(store, data_root, get_settings, client_factory, artifacts, embedder, brain, registry, agent,
-                projects, runtime, rea)
+                projects, runtime, rea, Campaigns(store, projects, rea))

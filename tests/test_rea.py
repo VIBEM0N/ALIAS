@@ -215,6 +215,60 @@ PLAN = {"steps": [{"title": "List the imports", "instructions": "Run inspect-pe-
                    "outputs": ["findings.md"]}]}
 
 
+def gba_rom(path):
+    """A 1 KB file with a valid GBA cartridge header: logo start, title, game code, maker, checksum."""
+    data = bytearray(1024)
+    data[0:4] = b"\x2e\x00\x00\xea"                     # B 0x080000C0
+    data[4:8] = b"\x24\xff\xae\x51"
+    data[0xA0:0xAC] = b"MYGAME\0\0\0\0\0\0"
+    data[0xAC:0xB0] = b"AMGE"
+    data[0xB0:0xB2] = b"01"
+    data[0xB2] = 0x96
+    data[0xBC] = 1
+    data[0xBD] = (-sum(data[0xA0:0xBD]) - 0x19) & 0xFF
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_gba_header_is_read_without_rea(tmp_path):
+    from alias.rea import GBA_LOAD, gba_header
+    h = gba_header(gba_rom(tmp_path / "game.gba"))
+    assert h["title"] == "MYGAME" and h["game_code"] == "AMGE" and h["region"] == "USA/English"
+    assert h["maker_code"] == "01" and h["version"] == 1 and h["header_checksum_ok"]
+    assert h["start_code_address"] == "0x080000C0" and h["load_options"] == GBA_LOAD
+    bad = bytearray((tmp_path / "game.gba").read_bytes())
+    bad[0xBD] ^= 0xFF
+    (tmp_path / "bad.gba").write_bytes(bytes(bad))
+    assert gba_header(tmp_path / "bad.gba")["header_checksum_ok"] is False
+    (tmp_path / "x.exe").write_bytes(b"MZ" + b"\0" * 300)
+    assert gba_header(tmp_path / "x.exe") is None
+
+
+def test_gba_target_gets_its_header_as_evidence_1(store, tmp_path, settings_box, fake_rea):
+    # Live: REA's inspect-artifact answered "unsupported binary format" on a raw .gba, wasting Evidence 1.
+    rom = gba_rom(tmp_path / "roms" / "game.gba")
+    t = fake_rea.add_target(str(rom), STATEMENT)
+    transport, seen = fake_lmstudio(script=[content_chunks(json.dumps(PLAN))])
+    core = build_core(store, tmp_path, lambda: settings_box["settings"], lambda url: ModelClient(url, transport=transport),
+                      git_exe=None, rea=fake_rea)
+    p = core.projects.create("rom: what is it", "What is it?", "rea", t["id"])
+    w = Worker(core)
+    w.acquire()
+    assert w.tick("rea")
+    p = core.projects.get(p["id"])
+    assert p["status"] == "awaiting_approval"
+    evidence = tmp_path / "projects" / p["id"] / EVIDENCE_DIR
+    assert sorted(f.name for f in evidence.iterdir()) == ["001-gba-header.json"]      # inspect-artifact never ran
+    saved = json.loads((evidence / "001-gba-header.json").read_text(encoding="utf-8"))
+    assert saved["header"]["game_code"] == "AMGE" and saved["sha256"] == t["sha256"]
+    planner = seen[0]["messages"][1]["content"]
+    assert "001-gba-header.json" in planner and "AMGE" in planner and "raw-binary" in planner
+    notes = [m["content"] for m in store.list_messages(p["conversation_id"])]
+    assert any("Evidence 1" in n and '"MYGAME", AMGE' in n and "checksum OK" in n for n in notes)
+    assert not any("First inventory failed" in n for n in notes)
+
+
 def test_investigation_from_plan_to_checked_report(store, tmp_path, settings_box, fake_rea, target):
     t = fake_rea.add_target(str(target), STATEMENT)
     imports_id = ev_id("inspect-pe-imports", str(target))

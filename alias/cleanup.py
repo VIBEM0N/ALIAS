@@ -116,6 +116,9 @@ class Cleanup:
             ("DELETE FROM jobs WHERE project_id=?", (pid,)),
             ("DELETE FROM artifacts WHERE project_id=?", (pid,)),
             ("DELETE FROM project_steps WHERE project_id=?", (pid,)),
+            ("DELETE FROM spec_gaps WHERE build_project_id=?", (pid,)),         # a build's own questions
+            ("UPDATE spec_gaps SET gap_project_id=NULL, status=CASE WHEN status='asking' THEN 'open' ELSE status END "
+             "WHERE gap_project_id=?", (pid,)),                                  # a deleted gap investigation
             ("DELETE FROM links WHERE (src_type='project' AND src_id=?) OR (dst_type='project' AND dst_id=?)", (pid, pid)),
             ("DELETE FROM projects WHERE id=?", (pid,)),
         ])

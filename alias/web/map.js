@@ -5,14 +5,15 @@
 
   const TYPE_COLORS = {
     project: "#f0b429", step: "#e3a008", conversation: "#3fb6ff", note: "#7ee787",
-    transcript: "#4b8f6a", artifact: "#d2a8ff", rea_target: "#ff9f6b",
+    transcript: "#4b8f6a", artifact: "#d2a8ff", rea_target: "#ff9f6b", campaign: "#7ee787",
   };
   const EDGE_COLORS = {
     recalled: "#3fb6ff", read: "#3fb6ff", wrote: "#7ee787", produced: "#d2a8ff",
     links_to: "#8b949e", captured_as: "#4b8f6a", has_step: "#e3a008", has_chat: "#e3a008",
-    blocks: "#f85149", investigates: "#ff9f6b",
+    blocks: "#f85149", investigates: "#ff9f6b", campaign_of: "#7ee787", survey: "#7ee787", engine: "#7ee787",
+    investigates_system: "#7ee787", built_from: "#7ee787", answers: "#d2a8ff", amends_spec: "#d2a8ff",
   };
-  const RADIUS = { project: 13, step: 8, conversation: 9, note: 8, transcript: 6, artifact: 7, rea_target: 11 };
+  const RADIUS = { project: 13, step: 8, conversation: 9, note: 8, transcript: 6, artifact: 7, rea_target: 11, campaign: 14 };
   const uiZoom = () => parseFloat(getComputedStyle(document.body).zoom) || 1;     // Settings > Layout > UI scale
 
   class GraphView {
